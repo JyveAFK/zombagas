@@ -20,7 +20,10 @@ extends RefCounted
 ##     zombie rig, with the rig's elbows, wrists, knees and ankles moved to
 ##     where this model's parts meet. Each vertex is weighted to the one or
 ##     two closest bones its part is allowed to follow (see PART_BONES).
-## The texture is the first image in res://player/textures/ (Synty atlas).
+## Materials: set them up in the editor on player_model.tscn's meshes (or
+## on the player in player.tscn); a re-import keeps any material a mesh of
+## the same name already had. New meshes get the FBX's own material, or a
+## plain stand-in (the Synty atlas from res://player/textures/ if one is there).
 
 const MODELS_DIR := "res://player/models"
 const TEXTURES_DIR := "res://player/textures"
@@ -56,6 +59,43 @@ const JOINT_FITS := {
 const DEFAULT_BONES := ["spine_02"]
 
 
+## Materials set in the editor on the current player_model.tscn meshes,
+## by mesh name. Re-importing puts them back, so material setup done in
+## the engine survives a model update.
+static var _dicKeptMaterials := {}
+
+
+static func _existing_materials() -> Dictionary:
+	var dicOut := {}
+	if not ResourceLoader.exists(MODEL_SCENE_PATH):
+		return dicOut
+	var resOld := ResourceLoader.load(MODEL_SCENE_PATH, "", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+	if resOld == null:
+		return dicOut
+	var nodOld := resOld.instantiate()
+	for nodNode in nodOld.find_children("*", "MeshInstance3D", true, false):
+		var nodMesh := nodNode as MeshInstance3D
+		var objSurfaceArray := []
+		for intSurface in nodMesh.get_surface_override_material_count():
+			objSurfaceArray.append(nodMesh.get_surface_override_material(intSurface))
+		dicOut[String(nodMesh.name)] = {"override": nodMesh.material_override, "surfaces": objSurfaceArray}
+	nodOld.free()
+	return dicOut
+
+
+## Give a new mesh node the materials its namesake had, if any; returns
+## whether it had some.
+static func _restore_materials(nodBody: MeshInstance3D) -> bool:
+	var dicKept: Dictionary = _dicKeptMaterials.get(String(nodBody.name), {})
+	if dicKept.is_empty():
+		return false
+	nodBody.material_override = dicKept.override
+	var objSurfaceArray: Array = dicKept.surfaces
+	for intSurface in mini(objSurfaceArray.size(), nodBody.get_surface_override_material_count()):
+		nodBody.set_surface_override_material(intSurface, objSurfaceArray[intSurface])
+	return true
+
+
 static func model_path() -> String:
 	if DirAccess.dir_exists_absolute(MODELS_DIR):
 		for strFile in DirAccess.get_files_at(MODELS_DIR):
@@ -83,6 +123,7 @@ static func import_player() -> String:
 	if resPacked == null:
 		return "could not load " + strPath
 	DirAccess.make_dir_recursive_absolute(OUTPUT_DIR)
+	_dicKeptMaterials = _existing_materials()
 	var nodRoot := resPacked.instantiate()
 	var nodSkeletonArray := nodRoot.find_children("*", "Skeleton3D", true, false)
 	var strReport := ""
@@ -181,7 +222,8 @@ static func _from_rigged(nodSource: Skeleton3D) -> Node3D:
 		if nodSourceMesh.mesh == null:
 			continue
 		var nodBody := MeshInstance3D.new()
-		nodBody.name = "Body" if intPart == 0 else "Body%d" % intPart
+		# named after the source mesh so materials set on it survive a re-import
+		nodBody.name = nodSourceMesh.name
 		var trnMesh := trnBake * _transform_below(nodSourceMesh, nodSource)
 		nodBody.mesh = _save(_baked_mesh(nodSourceMesh.mesh, trnMesh), OUTPUT_DIR.path_join("player_mesh_%d.res" % intPart))
 		if nodSourceMesh.skin:
@@ -190,10 +232,11 @@ static func _from_rigged(nodSource: Skeleton3D) -> Node3D:
 			for intBind in resSkin.get_bind_count():
 				resSkin.set_bind_pose(intBind, trnUnscale * resSkin.get_bind_pose(intBind) * trnMesh.affine_inverse())
 			nodBody.skin = _save(resSkin, OUTPUT_DIR.path_join("player_skin_%d.res" % intPart))
-		var resOverride := _rigged_material(nodSourceMesh.mesh.surface_get_material(0))
-		if resOverride:
-			nodBody.material_override = resOverride
 		_add(nodSkeleton, nodBody, nodModel)
+		if not _restore_materials(nodBody):
+			var resOverride := _rigged_material(nodSourceMesh.mesh.surface_get_material(0))
+			if resOverride:
+				nodBody.material_override = resOverride
 		nodBody.skeleton = NodePath("..")
 		intPart += 1
 	return nodModel
@@ -421,8 +464,9 @@ static func _from_parts(nodRoot: Node) -> Dictionary:
 	nodBody.name = "Body"
 	nodBody.mesh = _save(resMesh, MESH_PATH)
 	nodBody.skin = _save(resSkin, SKIN_PATH)
-	nodBody.material_override = _material(resOriginalMaterial)
 	_add(nodSkeleton, nodBody, nodModel)
+	if not _restore_materials(nodBody):
+		nodBody.material_override = _material(resOriginalMaterial)
 	nodBody.skeleton = NodePath("..")
 	nodRigRoot.free()
 	var strReport := "unrigged: %d parts merged (%d vertices) and skinned to the zombie rig; joints fitted: %s" % [
