@@ -6,6 +6,6 @@
 
 [resource]
 script = ExtResource("3_53i23")
-display_name = "sk_zombie_biker_male_01"
-mesh = ExtResource("2_pvd74")
-skin = ExtResource("4_rww31")
+strDisplayName = "sk_zombie_biker_male_01"
+resMesh = ExtResource("2_pvd74")
+resSkin = ExtResource("4_rww31")

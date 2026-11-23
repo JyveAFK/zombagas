@@ -15,71 +15,71 @@ extends CharacterBody3D
 ## what Godot's humanoid retargeting produces, so animations exported from
 ## a retargeted import play here unchanged.
 
-@export var walk_animation := &"walk"
-@export var idle_animation := &"idle"
+@export var strWalkAnimation := &"walk"
+@export var strIdleAnimation := &"idle"
 ## Pose used for the far-distance images (arms reaching).
-@export var far_pose_animation := &"reach"
+@export var strFarPoseAnimation := &"reach"
 
-var variant: ZombieVariant
-var _material: Material
+var resVariant: ZombieVariant
+var _resMaterial: Material
 
-@onready var model: Node3D = $Model
-@onready var skeleton: Skeleton3D = %GeneralSkeleton
-@onready var body: MeshInstance3D = %GeneralSkeleton/Body
-@onready var anim: AnimationPlayer = $AnimationPlayer
+@onready var nodModel: Node3D = $Model
+@onready var nodSkeleton: Skeleton3D = %GeneralSkeleton
+@onready var nodBody: MeshInstance3D = %GeneralSkeleton/Body
+@onready var nodAnim: AnimationPlayer = $AnimationPlayer
 
-var _lengths := {}
+var _dicLengths := {}
 
 
 func _ready() -> void:
 	set_physics_process(false)
-	anim.speed_scale = 0.0  # we seek by hand
+	nodAnim.speed_scale = 0.0  # we seek by hand
 
 
 ## Show model `appearance` from the roster.
-func set_appearance(roster: ZombieRoster, appearance: int) -> void:
-	var v := roster.variant_of(appearance)
-	if v != variant:
-		variant = v
-		body.mesh = v.mesh
-		body.skin = v.skin
-	var mat := roster.material_of(appearance)
-	if mat != _material:
-		_material = mat
-		body.material_override = mat
+func set_appearance(resRoster: ZombieRoster, intAppearance: int) -> void:
+	var resVariantIn := resRoster.variant_of(intAppearance)
+	if resVariantIn != resVariant:
+		resVariant = resVariantIn
+		nodBody.mesh = resVariantIn.resMesh
+		nodBody.skin = resVariantIn.resSkin
+	var resMaterialIn := resRoster.material_of(intAppearance)
+	if resMaterialIn != _resMaterial:
+		_resMaterial = resMaterialIn
+		nodBody.material_override = resMaterialIn
 
 
 ## Random 0..1 that picks this zombie's clothing colours, see
 ## zombie_tint.gdshaderinc.
-func set_tint_seed(t: float) -> void:
-	body.set_instance_shader_parameter("tint_seed", t)
+func set_tint_seed(fltSeed: float) -> void:
+	nodBody.set_instance_shader_parameter("tint_seed", fltSeed)
 
 
 ## Size variation is applied to the model only; physics bodies shouldn't be scaled.
-func set_body_scale(s: float) -> void:
-	model.scale = Vector3(s, s, s)
+func set_body_scale(fltScale: float) -> void:
+	nodModel.scale = Vector3(fltScale, fltScale, fltScale)
 
 
 ## Pose the walk cycle. phase is 0..1 over one full stride.
-func set_walk_phase(phase: float) -> void:
-	pose(walk_animation, phase)
+func set_walk_phase(fltPhase: float) -> void:
+	pose(strWalkAnimation, fltPhase)
 
 
 ## Show `anim_name` at `t01` (0..1) of its length.
-func pose(anim_name: StringName, t01: float) -> void:
-	if not anim.has_animation(anim_name):
+func pose(strAnimName: StringName, fltT01: float) -> void:
+	if not nodAnim.has_animation(strAnimName):
 		return
-	if anim.assigned_animation != String(anim_name):
-		anim.play(anim_name)
-		anim.speed_scale = 0.0
-	anim.seek(t01 * _length(anim_name), true)
+	if nodAnim.assigned_animation != String(strAnimName):
+		nodAnim.play(strAnimName)
+		nodAnim.speed_scale = 0.0
+	nodAnim.seek(fltT01 * _length(strAnimName), true)
 
 
-func set_debug_overlay(mat: Material) -> void:
-	body.material_overlay = mat
+func set_debug_overlay(resMaterial: Material) -> void:
+	nodBody.material_overlay = resMaterial
 
 
-func _length(anim_name: StringName) -> float:
-	if not _lengths.has(anim_name):
-		_lengths[anim_name] = anim.get_animation(anim_name).length
-	return _lengths[anim_name]
+func _length(strAnimName: StringName) -> float:
+	if not _dicLengths.has(strAnimName):
+		_dicLengths[strAnimName] = nodAnim.get_animation(strAnimName).length
+	return _dicLengths[strAnimName]

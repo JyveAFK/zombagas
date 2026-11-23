@@ -11,38 +11,38 @@ extends Resource
 ## (tools/import_zombies.gd), then re-run the sprite baker scene
 ## (zombies/sprite_baker.tscn, F6) so the distant tiers match.
 
-@export var variants: Array[ZombieVariant] = []
+@export var resVariantArray: Array[ZombieVariant] = []
 ## Body material for every model that doesn't set its own material_override.
-@export var material: Material
+@export var resMaterial: Material
 
 
 ## One "appearance" per model (kept as a separate name in case looks ever
 ## stop being one-to-one with models).
 func appearance_count() -> int:
-	return variants.size()
+	return resVariantArray.size()
 
 
-func variant_of(appearance: int) -> ZombieVariant:
-	return variants[appearance]
+func variant_of(intAppearance: int) -> ZombieVariant:
+	return resVariantArray[intAppearance]
 
 
-func material_of(appearance: int) -> Material:
-	var v := variants[appearance]
-	return v.material_override if v.material_override else material
+func material_of(intAppearance: int) -> Material:
+	var resVariant := resVariantArray[intAppearance]
+	return resVariant.resMaterialOverride if resVariant.resMaterialOverride else resMaterial
 
 
 ## Pick a model at random, by weight.
-func pick(rng: RandomNumberGenerator) -> int:
-	if variants.is_empty():
+func pick(objRng: RandomNumberGenerator) -> int:
+	if resVariantArray.is_empty():
 		return 0
-	var total := 0.0
-	for v in variants:
-		total += maxf(v.weight, 0.0)
-	if total <= 0.0:
-		return rng.randi_range(0, variants.size() - 1)
-	var roll := rng.randf() * total
-	for i in variants.size():
-		roll -= maxf(variants[i].weight, 0.0)
-		if roll <= 0.0:
-			return i
-	return variants.size() - 1
+	var fltTotal := 0.0
+	for resVariant in resVariantArray:
+		fltTotal += maxf(resVariant.fltWeight, 0.0)
+	if fltTotal <= 0.0:
+		return objRng.randi_range(0, resVariantArray.size() - 1)
+	var fltRoll := objRng.randf() * fltTotal
+	for intIndex in resVariantArray.size():
+		fltRoll -= maxf(resVariantArray[intIndex].fltWeight, 0.0)
+		if fltRoll <= 0.0:
+			return intIndex
+	return resVariantArray.size() - 1

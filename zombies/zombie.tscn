@@ -1,28 +1,25 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://zombies/zombie.gd" id="1_picxt"]
-[ext_resource type="Material" path="res://zombies/materials/zombie_body.tres" id="2_u8de4"]
-[ext_resource type="ArrayMesh" path="res://zombies/variants/sk_zombie_biker_male_01_mesh.res" id="3_yh0gq"]
-[ext_resource type="Skin" path="res://zombies/variants/sk_zombie_biker_male_01_skin.res" id="4_3w3gv"]
-[ext_resource type="AnimationLibrary" path="res://zombies/animations/zombie_animations.tres" id="5_bdj0l"]
+[ext_resource type="Script" path="res://zombies/zombie.gd" id="1_hj6kr"]
+[ext_resource type="AnimationLibrary" path="res://zombies/animations/zombie_animations.tres" id="2_5ovp4"]
 
-[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_h61bq"]
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_3ar32"]
 radius = 0.32
 height = 1.8
 
-[node name="Zombie" type="CharacterBody3D" unique_id=263814669]
+[node name="Zombie" type="CharacterBody3D" unique_id=1686638208]
 collision_layer = 2
 collision_mask = 0
-script = ExtResource("1_picxt")
+script = ExtResource("1_hj6kr")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1824406050]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=969664238]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
-shape = SubResource("CapsuleShape3D_h61bq")
+shape = SubResource("CapsuleShape3D_3ar32")
 
-[node name="Model" type="Node3D" parent="." unique_id=57067292]
+[node name="Model" type="Node3D" parent="." unique_id=1805165463]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
 
-[node name="GeneralSkeleton" type="Skeleton3D" parent="Model" unique_id=428334674]
+[node name="GeneralSkeleton" type="Skeleton3D" parent="Model" unique_id=1402045291]
 unique_name_in_owner = true
 bones/0/name = "Pelvis"
 bones/0/parent = -1
@@ -417,11 +414,8 @@ bones/55/position = Vector3(0, 0, 0)
 bones/55/rotation = Quaternion(1.110223e-16, 0, 0, 1)
 bones/55/scale = Vector3(1, 1, 1)
 
-[node name="Body" type="MeshInstance3D" parent="Model/GeneralSkeleton" unique_id=1542848636]
-material_override = ExtResource("2_u8de4")
-mesh = ExtResource("3_yh0gq")
-skin = ExtResource("4_3w3gv")
+[node name="Body" type="MeshInstance3D" parent="Model/GeneralSkeleton" unique_id=1575287565]
 skeleton = NodePath("..")
 
-[node name="AnimationPlayer" type="AnimationPlayer" parent="." unique_id=895519912]
-libraries/ = ExtResource("5_bdj0l")
+[node name="AnimationPlayer" type="AnimationPlayer" parent="." unique_id=99460877]
+libraries/ = ExtResource("2_5ovp4")

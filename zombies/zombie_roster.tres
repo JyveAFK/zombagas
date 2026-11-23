@@ -7,5 +7,5 @@
 
 [resource]
 script = ExtResource("4_da2eb")
-variants = Array[ExtResource("5_5quy4")]([ExtResource("6_qoa22")])
-material = ExtResource("1_dbw8p")
+resVariantArray = Array[ExtResource("5_5quy4")]([ExtResource("6_qoa22")])
+resMaterial = ExtResource("1_dbw8p")

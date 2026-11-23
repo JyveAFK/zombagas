@@ -17,13 +17,15 @@ A third-person melee horde game in Godot 4 (Forward+, desktop). You fight throug
 
 ## Zombie models and textures
 
-Every zombie shares one rig, so any model skinned to that rig can join the horde. Looks are mixed at random: each zombie picks a model (by weight) and one of the textures, so 1 model with 3 textures gives 3 looks, and 20 models with 3 textures would give 60.
+Every zombie shares one rig, so any model skinned to that rig can join the horde. Each zombie picks a model at random (by weight). All zombies use one texture, and each gets its own clothing colours from a shader tint, so variety costs nothing in the sprite bakes.
+
+**Colour tints.** The first texture in `zombies/textures/` is the one every zombie wears. Any other textures there are treated as recolours of it: the importer compares them and finds the flat colour areas the models use that change colour (for the biker: trousers, shirt and vest). Those become up to 3 tint groups, stored in `zombies/materials/zombie_body.tres` with a small id map (`tint_ids.res`, 64 KB). Each zombie picks a colour per group from the colours the textures use, blended a little and made slightly lighter or darker. Areas that only get lighter or darker between textures, like the skin, are left alone, and so are picture decals (numbers, patterns), which a tint can't swap. To tune the result, edit `tint_variation` or the colours on the body material. The shader code is `shaders/zombie_tint.gdshaderinc`, shared by the 3D zombies and the sprites, so a zombie keeps its colours when it changes tier.
 
 To add or change zombies:
 
 1. Drop models (`.fbx`, `.glb`, `.gltf` or `.blend`) in `zombies/models/` and textures (`.png`) in `zombies/textures/`.
-2. In the editor, open `tools/import_zombies.gd` and use File > Run. It writes one `ZombieVariant` per model in `zombies/variants/`, one material per texture in `zombies/materials/`, and the roster `zombies/zombie_roster.tres`. From the command line: `godot --headless --path . -s res://tools/import_zombies_cli.gd` (add `-- --rebuild` to also regenerate the animations, `zombie.tscn` and `sprite_baker.tscn`).
-3. Open `zombies/sprite_baker.tscn` and press F6. It photographs every look and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. If the saved bake doesn't match the roster, the game bakes in memory at startup instead, which is slow with many looks.
+2. In the editor, open `tools/import_zombies.gd` and use File > Run. It writes one `ZombieVariant` per model in `zombies/variants/`, the body material and tint groups in `zombies/materials/`, and the roster `zombies/zombie_roster.tres`. From the command line: `godot --headless --path . -s res://tools/import_zombies_cli.gd` (add `-- --rebuild` to also regenerate the animations, `zombie.tscn` and `sprite_baker.tscn`).
+3. Open `zombies/sprite_baker.tscn` and press F6. It photographs every model and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. If the saved bake doesn't match the roster, the game bakes in memory at startup instead.
 
 The pieces:
 
@@ -31,10 +33,17 @@ The pieces:
 | --- | --- |
 | `zombies/zombie.tscn` | Base zombie: CharacterBody3D (collision layer 2), capsule, `Model` > `GeneralSkeleton` > `Body`, and an AnimationPlayer with the shared library |
 | `zombies/animations/zombie_animations.tres` | Walk, idle and reach, generated in code by `tools/zombie_animations.gd` because the model came without animations. Tracks target `%GeneralSkeleton`, so animations from a Godot humanoid-retargeted import play here unchanged |
-| `zombies/sprite_baker.tscn` | SubViewport with a transparent background, its own WorldEnvironment and Sun (edit these to change sprite lighting), an orthographic camera and one zombie |
-| `zombies/zombie_roster.tres` | The list of models and materials the horde picks from |
+| `zombies/sprite_baker.tscn` | SubViewport with a transparent background and its own WorldEnvironment, an orthographic camera and one zombie, drawn unlit |
+| `zombies/zombie_roster.tres` | The list of models the horde picks from, and the shared body material |
 
-Each look's sprite sheet has 8 view angles × 8 walk frames, plus a row of 4 reaching poses for the far triangles, and is stored S3TC-compressed (about 1.6 MB per look).
+**Sprite bakes.** Each model gets two small sheets of 64 × 96 px cells (2 m tall):
+
+| Row | Cells |
+| --- | --- |
+| 0 | front walk cycle (8 frames), side view (still), rear view (still) |
+| 1 | slightly turned walk cycle (8 frames), 2 reaching poses for the far triangles |
+
+The turned and side views are mirrored in the shader for the other side. One sheet holds colour (DXT5; its alpha also carries the tint group), the other holds normals (BC5), so the sprites are lit by the scene's sun and sky like the 3D zombies. That's about 320 KB per model, so 20 models come to about 6.5 MB.
 
 ## Terrain
 
@@ -103,6 +112,10 @@ GPU cost hasn't been measured on real hardware yet; the screenshots come from a 
 
 If the simulation becomes the bottleneck past a couple of thousand zombies, the loop in `Horde._simulate` is the part to port to C# or a GDExtension; the data layout already suits that.
 
+## Code style
+
+Variables use type-prefixed camelCase: `str` String, `int` int, `flt` float, `bol` bool, `vc2` Vector2, `vc3` Vector3, `dic` Dictionary, `col` Color, `trn` Transform or Basis, `nod` nodes, `res` resources, `obj` other objects and own non-node classes. Arrays (including packed arrays) take the element's prefix and end in `Array`, for example `vc2PosArray`. Private members keep a leading underscore (`_objRng`). Function names, signal names, constants and shader uniforms keep their usual Godot style.
+
 ## Layout
 
 ```
@@ -115,14 +128,18 @@ scripts/horde.gd            crowd simulation and tier rendering
 scripts/flow_field.gd       threaded Dijkstra flow field with height bake
 zombies/zombie.tscn         base zombie scene (zombie.gd)
 zombies/sprite_baker.tscn   bakes the sprite sheets (sprite_baker.gd)
-zombies/zombie_roster.tres  models and materials to pick from
+zombies/zombie_roster.tres  models to pick from, and the body material
+zombies/materials/          body material and tint group id map
 zombies/models/, textures/  source art
 zombies/baked/              saved sprite bake
 tools/import_zombies.gd     editor script: import models and textures
 tools/zombie_importer.gd    the importer itself
 tools/zombie_animations.gd  generates walk, idle and reach
-shaders/zombie_billboard.gdshader
-shaders/zombie_far.gdshader
+shaders/zombie_body.gdshader       3D zombies
+shaders/zombie_billboard.gdshader  mid sprites
+shaders/zombie_far.gdshader        far triangles and filler
+shaders/zombie_bake.gdshader       used by the sprite baker
+shaders/zombie_tint.gdshaderinc    clothing tint shared by all of them
 tests/bench_horde.gd        headless simulation benchmark
 tests/make_main_scene.gd    regenerates main.tscn if it is ever lost
 ```

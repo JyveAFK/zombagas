@@ -5,29 +5,29 @@ extends Resource
 ## in sprite_baker.gd. Saved as images (not textures) so they keep their
 ## compressed format on disk whatever GPU did the baking.
 
-@export var layers: Array[Image] = []
-@export var normal_layers: Array[Image] = []
+@export var resLayerArray: Array[Image] = []
+@export var resNormalLayerArray: Array[Image] = []
 
 
 func albedo_texture() -> Texture2DArray:
-	return _array(layers)
+	return _array(resLayerArray)
 
 
 func normal_texture() -> Texture2DArray:
-	return _array(normal_layers)
+	return _array(resNormalLayerArray)
 
 
 func size_bytes() -> int:
-	var total := 0
-	for img in layers + normal_layers:
-		total += img.get_data_size()
-	return total
+	var intTotal := 0
+	for resImage in resLayerArray + resNormalLayerArray:
+		intTotal += resImage.get_data_size()
+	return intTotal
 
 
-static func _array(images: Array[Image]) -> Texture2DArray:
-	if images.is_empty():
+static func _array(resImageArray: Array[Image]) -> Texture2DArray:
+	if resImageArray.is_empty():
 		return null
-	var tex := Texture2DArray.new()
-	if tex.create_from_images(images) != OK:
+	var resTexture := Texture2DArray.new()
+	if resTexture.create_from_images(resImageArray) != OK:
 		return null
-	return tex
+	return resTexture

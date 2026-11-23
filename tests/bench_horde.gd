@@ -19,63 +19,63 @@ const STEPS := 600
 const WARMUP := 150
 const DT := 1.0 / 30.0
 
-var _player: Node3D
-var _cam: Camera3D
-var _horde: Horde
-var _run := -1
-var _i := 0
-var _sim := 0.0
-var _tiers := 0.0
-var _worst := 0.0
+var _nodPlayer: Node3D
+var _nodCamera: Camera3D
+var _nodHorde: Horde
+var _intRun := -1
+var _intStep := 0
+var _fltSim := 0.0
+var _fltTiers := 0.0
+var _fltWorst := 0.0
 
 
 func _initialize() -> void:
-	_player = Node3D.new()
-	root.add_child(_player)
-	_cam = Camera3D.new()
-	_player.add_child(_cam)
-	_cam.position = Vector3(0.55, 1.7, 2.3)
+	_nodPlayer = Node3D.new()
+	root.add_child(_nodPlayer)
+	_nodCamera = Camera3D.new()
+	_nodPlayer.add_child(_nodCamera)
+	_nodCamera.position = Vector3(0.55, 1.7, 2.3)
 
 
-func _process(_delta: float) -> bool:
-	if _horde == null:
-		_run += 1
-		if _run >= SCENARIOS.size():
+func _process(_fltDelta: float) -> bool:
+	if _nodHorde == null:
+		_intRun += 1
+		if _intRun >= SCENARIOS.size():
 			return true
-		_horde = Horde.new()
-		_horde.arena_half = 80.0
-		_horde.player = _player
-		_horde.camera = _cam
-		_horde.initial_count = SCENARIOS[_run].count
-		if SCENARIOS[_run].swarm:
-			_horde.aggro_radius = 500.0
-		root.add_child(_horde)
-		_horde.set_process(false)
-		_i = 0
-		_sim = 0.0
-		_tiers = 0.0
-		_worst = 0.0
+		_nodHorde = Horde.new()
+		_nodHorde.fltArenaHalf = 80.0
+		_nodHorde.nodPlayer = _nodPlayer
+		_nodHorde.nodCamera = _nodCamera
+		_nodHorde.intInitialCount = SCENARIOS[_intRun].count
+		if SCENARIOS[_intRun].swarm:
+			_nodHorde.fltAggroRadius = 500.0
+		root.add_child(_nodHorde)
+		_nodHorde.set_process(false)
+		_intStep = 0
+		_fltSim = 0.0
+		_fltTiers = 0.0
+		_fltWorst = 0.0
 		return false
 
-	var t := _i * DT
-	if not SCENARIOS[_run].swarm:
-		_player.position = Vector3(cos(t * 0.2) * 15.0, 0.0, sin(t * 0.2) * 15.0)
+	var fltTime := _intStep * DT
+	if not SCENARIOS[_intRun].swarm:
+		_nodPlayer.position = Vector3(cos(fltTime * 0.2) * 15.0, 0.0, sin(fltTime * 0.2) * 15.0)
 	else:
-		_player.position = Vector3.ZERO
-	_horde.step(DT)
-	_horde.flow.finish()  # keep the field fresh; this loop runs faster than real frames
-	var s := _horde.stats
-	if _i >= SCENARIOS[_run].get("warmup", WARMUP):
-		_sim += s.sim_ms
-		_tiers += s.tier_ms
-		_worst = maxf(_worst, s.sim_ms + s.tier_ms)
-	_i += 1
-	if _i == SCENARIOS[_run].get("steps", STEPS):
-		var frames: int = SCENARIOS[_run].get("steps", STEPS) - SCENARIOS[_run].get("warmup", WARMUP)
-		var near_gap := _horde.nearest_gap_stats()
+		_nodPlayer.position = Vector3.ZERO
+	_nodHorde.step(DT)
+	_nodHorde.objFlow.finish()  # keep the field fresh; this loop runs faster than real frames
+	var dicStats := _nodHorde.dicStats
+	if _intStep >= SCENARIOS[_intRun].get("warmup", WARMUP):
+		_fltSim += dicStats.sim_ms
+		_fltTiers += dicStats.tier_ms
+		_fltWorst = maxf(_fltWorst, dicStats.sim_ms + dicStats.tier_ms)
+	_intStep += 1
+	if _intStep == SCENARIOS[_intRun].get("steps", STEPS):
+		var intFrames: int = SCENARIOS[_intRun].get("steps", STEPS) - SCENARIOS[_intRun].get("warmup", WARMUP)
+		var vc2NearGap := _nodHorde.nearest_gap_stats()
 		print("%-8s zombies %5d | sim %.2f ms | tiers %.2f ms | worst frame %.2f ms | chasing %d | near %d mid %d far %d | flow rebuild %.0f ms | gap to nearest zombie within 12 m: median %.2f m, worst 5%% %.2f m" % [
-			SCENARIOS[_run].name, _horde.count, _sim / frames, _tiers / frames, _worst, s.chasing,
-			s.near, s.mid, s.far, s.flow_ms, near_gap.x, near_gap.y])
-		_horde.free()
-		_horde = null
+			SCENARIOS[_intRun].name, _nodHorde.intCount, _fltSim / intFrames, _fltTiers / intFrames, _fltWorst, dicStats.chasing,
+			dicStats.near, dicStats.mid, dicStats.far, dicStats.flow_ms, vc2NearGap.x, vc2NearGap.y])
+		_nodHorde.free()
+		_nodHorde = null
 	return false

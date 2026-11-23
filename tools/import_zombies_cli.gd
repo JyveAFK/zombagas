@@ -9,9 +9,9 @@ extends SceneTree
 
 
 func _initialize() -> void:
-	var rebuild := "--rebuild" in OS.get_cmdline_user_args()
+	var bolRebuild := "--rebuild" in OS.get_cmdline_user_args()
 	print(ZombieImporter.import_models())
-	if rebuild:
+	if bolRebuild:
 		print(ZombieImporter.build_animations())
 		print(ZombieImporter.build_base_scene())
 		print(ZombieImporter.build_baker_scene())

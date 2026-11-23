@@ -5,13 +5,13 @@ extends Resource
 ## All variants share one rig and one animation library, so swapping the
 ## mesh is all it takes to change how a zombie looks.
 
-@export var display_name := ""
+@export var strDisplayName := ""
 ## Skinned mesh built for the shared skeleton in zombie.tscn.
-@export var mesh: Mesh
+@export var resMesh: Mesh
 ## Bind poses for the mesh. Imported models come with one; leave empty to
 ## bind against the skeleton's rest pose.
-@export var skin: Skin
+@export var resSkin: Skin
 ## Optional material that overrides the mesh's own.
-@export var material_override: Material
+@export var resMaterialOverride: Material
 ## Relative chance of being picked when the horde spawns.
-@export_range(0.0, 10.0, 0.1) var weight := 1.0
+@export_range(0.0, 10.0, 0.1) var fltWeight := 1.0
