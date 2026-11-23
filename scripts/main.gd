@@ -68,13 +68,13 @@ func _process(delta: float) -> void:
 	hud.text = "\n".join([
 		"FPS %d  (%.1f ms)   vsync %s" % [Engine.get_frames_per_second(), 1000.0 / maxf(_fps_smooth, 1.0), "on" if vsync else "off"],
 		"Zombies: %d simulated + %d far filler   (%d chasing you)" % [horde.count, Horde.FILLER_COUNT, s.chasing],
-		"  3D near: %d / cap %d    flipbook mid: %d    triangles far: %d" % [s.near, horde.near_cap, s.mid, s.far],
+		"  3D near: %d / cap %d    flipbook mid: %d    posed triangles far: %d" % [s.near, horde.near_cap, s.mid, s.far],
 		"Horde CPU: sim %.2f ms, tiers %.2f ms   flow field rebuild %.0f ms (background thread)" % [s.sim_ms, s.tier_ms, s.flow_ms],
 		"Draw calls: %d   sprite atlas: %s" % [Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), s.atlas],
 		"",
 		"WASD move   Shift sprint   Mouse look   Esc free mouse",
 		"= / -  add or remove 100 zombies    [ / ]  3D cap -/+ 8",
-		"F2 tier colours (red 3D, yellow sprites, blue triangles)   V vsync   F3 hide this",
+		"F2 tier colours (red 3D, yellow sprites, blue far, purple filler)   V vsync   F3 hide this",
 	])
 
 
