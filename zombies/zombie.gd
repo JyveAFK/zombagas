@@ -17,8 +17,18 @@ extends CharacterBody3D
 
 @export var strWalkAnimation := &"walk"
 @export var strIdleAnimation := &"idle"
-## Pose used for the far-distance images (arms reaching).
+## Pose used for the far-distance images (arms reaching), and by zombies
+## grabbing at the player.
 @export var strFarPoseAnimation := &"reach"
+## Hit reactions (see set_reaction).
+@export var strStaggerAnimation := &"stagger"
+@export var strFallenAnimation := &"fallen"
+
+## What set_reaction shows.
+const REACT_WALK := 0
+const REACT_REACH := 1
+const REACT_STAGGER := 2
+const REACT_FALLEN := 3
 
 var resVariant: ZombieVariant
 var _resMaterial: Material
@@ -29,6 +39,8 @@ var _resMaterial: Material
 @onready var nodAnim: AnimationPlayer = $AnimationPlayer
 
 var _dicLengths := {}
+var _fltBodyScale := 1.0
+var _fltFall := -1.0
 
 
 func _ready() -> void:
@@ -63,7 +75,39 @@ func set_fade(fltFade: float) -> void:
 
 ## Size variation is applied to the model only; physics bodies shouldn't be scaled.
 func set_body_scale(fltScale: float) -> void:
-	nodModel.scale = Vector3(fltScale, fltScale, fltScale)
+	_fltBodyScale = fltScale
+	_fltFall = -1.0
+	set_fall(0.0)
+
+
+## Tip the whole model over backwards about the feet: 0 standing, 1 lying
+## flat on its back. Used for knockdowns, deaths and getting back up.
+func set_fall(fltFall: float) -> void:
+	if fltFall == _fltFall:
+		return
+	_fltFall = fltFall
+	# the zombie faces -Z, so falling backwards tips +Y toward +Z: +X rotation
+	var trnBasis := Basis(Vector3.RIGHT, fltFall * PI * 0.5) * Basis(Vector3.UP, PI).scaled(Vector3.ONE * _fltBodyScale)
+	# lift a little as it lands so the back rests on the ground, not under it
+	nodModel.transform = Transform3D(trnBasis, Vector3(0.0, 0.12 * fltFall, 0.0))
+
+
+## Show a hit reaction or attack instead of the walk cycle.
+##   REACT_WALK     fltT = walk phase 0..1
+##   REACT_REACH    fltT = 0..1 through the grab loop
+##   REACT_STAGGER  fltT = 0..1 through the knock-back
+##   REACT_FALLEN   fltT = 0..1 through the lying loop; fltFall from set_fall
+func set_reaction(intReaction: int, fltT: float, fltFall: float) -> void:
+	set_fall(fltFall)
+	match intReaction:
+		REACT_REACH:
+			pose(strFarPoseAnimation, fltT)
+		REACT_STAGGER:
+			pose(strStaggerAnimation, fltT)
+		REACT_FALLEN:
+			pose(strFallenAnimation, fltT)
+		_:
+			pose(strWalkAnimation, fltT)
 
 
 ## Pose the walk cycle. phase is 0..1 over one full stride.

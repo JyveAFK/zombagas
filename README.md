@@ -6,14 +6,42 @@ A third-person melee horde game in Godot 4 (Forward+, desktop). You fight throug
 
 ## Plan
 
-1. **Horde prototype** (this step): render and move a few hundred zombies, padded out to look like thousands.
-2. **Player and melee combat**: weapon swings, hit detection, knockback and stagger, zombies that slow or grab you.
+1. **Horde prototype** (done): render and move a few hundred zombies, padded out to look like thousands.
+2. **Player and melee combat** (this step): weapon swings, hit detection, knockback and stagger, zombies that slow or grab you.
 3. **One playable level**: start, objective, zombies spawning along the route, win and lose states.
 4. **Feel pass** (optional): placeholder art and sound, hit-stop, camera shake, gore.
 
 ## Scene setup
 
-`scenes/main.tscn` holds the WorldEnvironment (sky, fog, ambient light) and the Sun, so edit those in the editor. `main.gd` uses them and only adds defaults from `scripts/scene_defaults.gd` if either is missing. The test level, player and horde are still built in code.
+`scenes/main.tscn` holds the WorldEnvironment (sky, fog, ambient light), the Sun and the Player (an instance of `player/player.tscn`), so edit those in the editor. `main.gd` uses them and only adds defaults from `scripts/scene_defaults.gd` (or a fresh player) if one is missing. The test level and horde are still built in code.
+
+## Player and combat
+
+The player is `player/player.tscn`: collision, a `Visual` node that turns to face where you move (or where you aim while fighting), the character model with the bat in its right hand, and the over-the-shoulder camera rig (`CameraYaw` > `CameraPitch` > `SpringArm3D` > `Camera3D`). Tune the camera there. All combat numbers are constants at the top of `scripts/player.gd`.
+
+![A charged swing knocks a zombie flat](docs/player-combat.png)
+
+**The bat (left mouse button).**
+
+| Input | Move |
+| --- | --- |
+| Tap | Quick swing. Keep tapping to swing back and forth (forehand, backhand). Staggers up to 3 zombies; about 3 hits kill |
+| Hold | Wind up a charged swing (full after 0.9 s), release to swing. The longer the hold, the more damage, the more zombies (3 to 8) and the further they fly. Past about a third of a charge it knocks them down |
+| Tap during the follow-through of a strong charged swing | Shoulder barge: a short dash forward that bowls over everything in front |
+
+Quick swings slow you a little, charging slows you more, and a charged swing lunges you forward. Hits freeze the swing for a few hundredths of a second and shake the camera, more for heavy hits.
+
+**How hits reach the horde.** Zombies are simulation data, not physics bodies, so a swing calls `Horde.hit_arc()`: every standing zombie inside the swing's arc and reach is hit, nearest first, whatever tier it is drawn in. A hit sets the zombie's velocity, takes health, and puts it into one of the knocked states: *staggered* (reels back for about half a second), *down* (falls on its back, lies 2 to 3.4 s, gets up) or *dead* (lies 6 s, sinks into the ground, and comes back as a fresh zombie out of sight, so the horde size stays the same). Knocked zombies slide with the hit and pass part of their speed on to anyone they run into, who stumble too, so a big hit ploughs a lane into the crowd. Standing zombies walk over lying ones. In 3D the reactions are animations (`stagger`, `fallen`) with the whole model tipping over for falls; as a billboard a lying zombie is drawn flat on the ground. Lying zombies get a 3D body before standing ones at the same distance.
+
+**Grabs** are a hook for now: chasing zombies in arm's reach play their reaching animation, and after 0.6 s there they count as grabbing (`Horde.intGrabbing`, `Player.intGrabbers`, shown in the readout). Each one only slows you a little at the moment.
+
+**Animation.** The player has no animations yet, so `scripts/player_pose.gd` poses the skeleton procedurally each tick: a handful of key poses (ready stance, swing wind-ups, contacts and follow-throughs, the barge) blended along timelines in `player.gd`, plus a run cycle for the legs. `tests/pose_sheet.gd` renders them side by side for checking. Real animations can replace this later without touching the combat timings.
+
+![The player's key poses](docs/player-poses.png)
+
+**The model.** `tools/player_importer.gd` turns the model in `player/models/` into `player/player_model.tscn`, which `player.tscn` instances (so re-importing never touches the camera or tuning). Run it with `godot --headless --path . -s res://tools/import_player_cli.gd`, or open `tools/import_player.gd` in the editor and use File > Run. A rigged model is used as it is. The current `Goth1.fbx` came without its armature (24 separate modular Synty parts), so the importer merges the parts and skins them to the zombie rig automatically, moving the rig's elbows, wrists, knees and ankles to where the parts meet. The texture goes in `player/textures/` (it's missing for now, so the player is plain grey).
+
+Tests: `tests/combat_horde.gd` swarms a standing player and runs a scripted fight (taps, a charged swing, barges) and fails if a move lands nothing; `tests/combat_shots.gd` plays the real scene and saves screenshots of the fight.
 
 ## Zombie models and textures
 
@@ -61,6 +89,7 @@ Open the folder in Godot 4.7 or later and press F5. Click the window to capture 
 | --- | --- |
 | WASD / Shift | Move / sprint |
 | Mouse | Look (over-the-shoulder camera) |
+| Left mouse | Tap: quick swing. Hold: charged swing. Tap right after a strong charged swing: shoulder barge |
 | Esc | Release the mouse |
 | `=` / `-` | Add or remove 100 zombies |
 | `[` / `]` | Lower or raise the cap on full 3D zombies |
@@ -68,7 +97,7 @@ Open the folder in Godot 4.7 or later and press F5. Click the window to capture 
 | V | Toggle vsync, to see uncapped FPS |
 | F3 | Hide the stats readout |
 
-The readout at the top left shows FPS, how many zombies are in each tier, and how much CPU time the horde takes each frame.
+The readout at the top left shows FPS, how many zombies are in each tier, the fight (swings, hits, kills, zombies knocked down or grabbing you, charge) and how much CPU time the horde takes each frame.
 
 ## How the horde works
 

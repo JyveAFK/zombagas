@@ -62,6 +62,49 @@ const BLOB_STRIDE := 12
 
 const STATE_IDLE := 0
 const STATE_CHASE := 1
+## Hit reactions (see hit_arc). States from STATE_STAGGER up are "knocked":
+## the zombie stops thinking and slides with the hit, and fltStateTimeArray
+## counts the seconds since the hit. From STATE_DOWN up it is lying on the
+## ground: standing zombies walk over it and nothing can hit it.
+const STATE_STAGGER := 2
+const STATE_DOWN := 3
+const STATE_DEAD := 4
+
+## Hit reaction timings, in seconds.
+const STAGGER_TIME := 0.55
+const FALL_TIME := 0.4
+## Downed zombies lie this long (plus up to DOWN_VARIATION), then get up
+## over the last GETUP_TIME of it.
+const DOWN_TIME := 2.2
+const DOWN_VARIATION := 1.2
+const GETUP_TIME := 0.8
+## Corpses lie for CORPSE_TIME, sink into the ground over SINK_TIME, and the
+## zombie comes back as a fresh one somewhere out of sight.
+const CORPSE_TIME := 6.0
+const SINK_TIME := 1.5
+const RESPAWN_MIN_DISTANCE := 45.0
+const ZOMBIE_HEALTH := 100.0
+## Knocked zombies slow down at this rate (m/s per second, more on the ground).
+const KNOCK_FRICTION := 7.0
+const KNOCK_FRICTION_DOWN := 11.0
+## A knocked zombie moving faster than KNOCK_TRANSFER_MIN m/s that runs into
+## another passes on this share of its speed (and keeps the rest), so a big
+## hit ploughs a lane through the crowd. A zombie bumped harder than
+## KNOCK_STAGGER_MIN m/s staggers too.
+const KNOCK_TRANSFER := 0.5
+const KNOCK_TRANSFER_MIN := 1.6
+const KNOCK_STAGGER_MIN := 2.4
+## Chasing zombies within fltStopDistance + GRAB_MARGIN of the player reach
+## for them; after GRAB_DELAY seconds there they count as grabbing (see
+## intGrabbing). Grabs are a hook for now: they only slow the player.
+const GRAB_MARGIN := 0.35
+const GRAB_DELAY := 0.6
+## Billboards of lying zombies get this frame index, which the billboard
+## shader draws flat on the ground (zombie_billboard.gdshader).
+const LYING_FRAME := 1000.0
+## Lying zombies count as this many metres closer when the 3D bodies are
+## handed out, so they get one before standing zombies at the same distance.
+const LYING_NEAR_BONUS := 4.0
 const TIER_NEAR := 0
 const TIER_MID := 1
 const TIER_FAR := 2
@@ -119,6 +162,15 @@ var intTierArray := PackedByteArray()
 var intVariantArray := PackedByteArray()  ## model index in the roster
 var fltTintSeedArray := PackedFloat32Array()  ## picks clothing colours, see zombie_tint.gdshaderinc
 var fltFadeArray := PackedFloat32Array()  ## how much of the 3D body shows, 0..1, while it has a pool slot
+var fltHealthArray := PackedFloat32Array()
+## Knocked (STATE_STAGGER and up): seconds since the hit. Chasing: seconds
+## spent within grabbing reach of the player (0 when out of reach).
+var fltStateTimeArray := PackedFloat32Array()
+## Chasing zombies currently grabbing the player (see GRAB_DELAY).
+var intGrabbing := 0
+## Zombies lying down (down or dead) as of the last sim step, plus any
+## knocked down since. While it is 0 the per-zombie lying checks are skipped.
+var _intLyingCount := 0
 
 var objFlow: FlowField
 var dicStats := {
@@ -126,6 +178,7 @@ var dicStats := {
 	"sim_ms": 0.0, "tier_ms": 0.0, "flow_ms": 0.0,
 	"atlas": "baking",
 	"near_entries": 0,  # zombies given a 3D body so far (for tests)
+	"knocked": 0, "down": 0, "dead": 0, "grabbing": 0, "kills": 0,
 }
 
 var _objRng := RandomNumberGenerator.new()
@@ -251,6 +304,8 @@ func set_count(intNewCount: int) -> void:
 	intVariantArray.resize(intNewCount)
 	fltTintSeedArray.resize(intNewCount)
 	fltFadeArray.resize(intNewCount)
+	fltHealthArray.resize(intNewCount)
+	fltStateTimeArray.resize(intNewCount)
 	_intAgentSlotArray.resize(intNewCount)
 	_intNearStampArray.resize(intNewCount)
 	var vc2PlayerPos := _player_xz()
@@ -275,6 +330,8 @@ func set_count(intNewCount: int) -> void:
 		intVariantArray[intIndex] = resRoster.pick(_objRng) if resRoster else 0
 		fltTintSeedArray[intIndex] = _objRng.randf()
 		fltFadeArray[intIndex] = 0.0
+		fltHealthArray[intIndex] = ZOMBIE_HEALTH
+		fltStateTimeArray[intIndex] = 0.0
 		var intBlob := intIndex * BLOB_STRIDE
 		_fltBlobBufferArray[intBlob] = BLOB_SIZE * fltScaleArray[intIndex]
 		_fltBlobBufferArray[intBlob + 5] = 1.0
@@ -372,12 +429,24 @@ func _simulate(fltDelta: float) -> void:
 	var intSlice2 := _intFrame & 1
 	var intContact := 0
 	var intChasing := 0
+	var intKnocked := 0
+	var intLying := 0
+	var bolAnyLying := _intLyingCount > 0
+	var intGrabbers := 0
+	var fltGrabDist := fltStopDistance + GRAB_MARGIN
+	var fltGrabSq := fltGrabDist * fltGrabDist
 
 	for intIndex in intZombieCount:
+		var intState := intStateArray[intIndex]
+		if intState >= STATE_STAGGER:
+			_simulate_knocked(intIndex, fltDelta)
+			intKnocked += 1
+			if intState >= STATE_DOWN:
+				intLying += 1
+			continue
 		var vc2Pos := vc2PosArray[intIndex]
 		var vc2ToPlayer := vc2PlayerPos - vc2Pos
 		var fltDistSq := vc2ToPlayer.length_squared()
-		var intState := intStateArray[intIndex]
 		if intState == STATE_IDLE and fltDistSq < fltAggroSq:
 			intState = STATE_CHASE
 			intStateArray[intIndex] = intState
@@ -386,6 +455,13 @@ func _simulate(fltDelta: float) -> void:
 			intStateArray[intIndex] = intState
 		if intState == STATE_CHASE:
 			intChasing += 1
+			# within reach: reaching for the player, then grabbing
+			if fltDistSq < fltGrabSq:
+				fltStateTimeArray[intIndex] += fltDelta
+				if fltStateTimeArray[intIndex] > GRAB_DELAY:
+					intGrabbers += 1
+			else:
+				fltStateTimeArray[intIndex] = 0.0
 
 		# Behaviour is tiered by distance from the player, like rendering:
 		#   close (< fltCrowdSpaceRadius): every frame, full spacing and queueing
@@ -478,8 +554,8 @@ func _simulate(fltDelta: float) -> void:
 					while intKey < intKeyEnd and intFound < intMaxNeighbours:
 						var intOther := _intKeyArray[intKey] & INDEX_MASK
 						intKey += 1
-						if intOther == intIndex:
-							continue
+						if intOther == intIndex or (bolAnyLying and intStateArray[intOther] >= STATE_DOWN):
+							continue  # ourselves, or lying on the ground: walk over it
 						if absf(fltHeightArray[intOther] - fltHeightArray[intIndex]) > 1.0:
 							continue  # on another level (above or below a ledge)
 						var vc2Diff := vc2Pos - vc2PosArray[intOther]
@@ -577,8 +653,216 @@ func _simulate(fltDelta: float) -> void:
 		_move_to(intIndex, vc2NewPos, fltSpeed, fltDelta)
 
 	dicStats.chasing = intChasing
+	dicStats.knocked = intKnocked
+	_intLyingCount = intLying
+	intGrabbing = intGrabbers
+	dicStats.grabbing = intGrabbers
 	if nodPlayer:
 		nodPlayer.set("fltCrowdDrag", minf(1.0, intContact / 6.0))
+		nodPlayer.set("intGrabbers", intGrabbers)
+
+
+## A zombie reeling from a hit, lying on the ground, or dead: it slides on
+## with the hit's momentum (bumping others out of the way), then gets up,
+## or for corpses sinks away and respawns.
+func _simulate_knocked(intIndex: int, fltDelta: float) -> void:
+	var intState := intStateArray[intIndex]
+	var fltTime := fltStateTimeArray[intIndex] + fltDelta
+	fltStateTimeArray[intIndex] = fltTime
+	if intState == STATE_STAGGER and fltTime >= STAGGER_TIME:
+		intStateArray[intIndex] = STATE_CHASE
+		fltStateTimeArray[intIndex] = 0.0
+		return
+	if intState == STATE_DOWN and fltTime >= down_time(intIndex):
+		intStateArray[intIndex] = STATE_CHASE
+		fltStateTimeArray[intIndex] = 0.0
+		return
+	if intState == STATE_DEAD and fltTime >= CORPSE_TIME + SINK_TIME:
+		_respawn(intIndex)
+		return
+
+	var vc2Pos := vc2PosArray[intIndex]
+	var vc2Vel := vc2VelocityArray[intIndex]
+	var fltSpeed := vc2Vel.length()
+	if fltSpeed > 0.0:
+		var fltFriction := KNOCK_FRICTION if intState == STATE_STAGGER else KNOCK_FRICTION_DOWN
+		var fltNewSpeed := maxf(fltSpeed - fltFriction * fltDelta, 0.0)
+		vc2Vel *= fltNewSpeed / fltSpeed
+		fltSpeed = fltNewSpeed
+
+	# Plough: pass momentum on to the standing zombies we run into.
+	if fltSpeed > KNOCK_TRANSFER_MIN:
+		var fltHalf := fltArenaHalf
+		var fltInvCell := 1.0 / HASH_CELL
+		var intCellX0 := clampi(int((vc2Pos.x + fltHalf) * fltInvCell - 0.5), 0, _intHashWidth - 2)
+		var intCellY0 := clampi(int((vc2Pos.y + fltHalf) * fltInvCell - 0.5), 0, _intHashWidth - 2)
+		var fltRadius := fltSeparationRadiusNear
+		var vc2Dir := vc2Vel / fltSpeed
+		for intOffsetY in 2:
+			var intRow := (intCellY0 + intOffsetY) * _intHashWidth + intCellX0
+			for intOffsetX in 2:
+				for intKey in range(_intCellStartArray[intRow + intOffsetX], _intCellEndArray[intRow + intOffsetX]):
+					var intOther := _intKeyArray[intKey] & INDEX_MASK
+					if intOther == intIndex or intOther >= intCount or intStateArray[intOther] >= STATE_DOWN:
+						continue
+					var vc2Diff := vc2PosArray[intOther] - vc2Pos
+					var fltDiffSq := vc2Diff.length_squared()
+					if fltDiffSq > fltRadius * fltRadius or fltDiffSq < 0.000001:
+						continue
+					var vc2DiffDir := vc2Diff / sqrt(fltDiffSq)
+					var fltClosing := vc2Vel.dot(vc2DiffDir) - vc2VelocityArray[intOther].dot(vc2DiffDir)
+					if fltClosing <= 0.0:
+						continue  # moving apart already
+					var fltPass := fltClosing * KNOCK_TRANSFER
+					# shove mostly along the line between us, partly along our way
+					var vc2Bump := (vc2DiffDir * 0.7 + vc2Dir * 0.3).normalized() * fltPass
+					vc2VelocityArray[intOther] += vc2Bump
+					vc2Vel -= vc2DiffDir * fltPass
+					if fltPass > KNOCK_STAGGER_MIN * KNOCK_TRANSFER and intStateArray[intOther] < STATE_STAGGER:
+						intStateArray[intOther] = STATE_STAGGER
+						fltStateTimeArray[intOther] = STAGGER_TIME * 0.4  # a shorter stumble
+		fltSpeed = vc2Vel.length()
+
+	var vc2NewPos := vc2Pos + vc2Vel * fltDelta
+	if objFlow.move_blocked(vc2Pos, vc2NewPos):
+		# hit a wall: stop dead along that axis
+		if not objFlow.move_blocked(vc2Pos, Vector2(vc2NewPos.x, vc2Pos.y)):
+			vc2NewPos.y = vc2Pos.y
+			vc2Vel.y = 0.0
+		elif not objFlow.move_blocked(vc2Pos, Vector2(vc2Pos.x, vc2NewPos.y)):
+			vc2NewPos.x = vc2Pos.x
+			vc2Vel.x = 0.0
+		else:
+			vc2NewPos = vc2Pos
+			vc2Vel = Vector2.ZERO
+	vc2NewPos.x = clampf(vc2NewPos.x, -fltArenaHalf + 0.5, fltArenaHalf - 0.5)
+	vc2NewPos.y = clampf(vc2NewPos.y, -fltArenaHalf + 0.5, fltArenaHalf - 0.5)
+	vc2VelocityArray[intIndex] = vc2Vel
+	vc2PosArray[intIndex] = vc2NewPos
+	var fltGround := objFlow.height_at(vc2NewPos)
+	if intState == STATE_DEAD and fltTime > CORPSE_TIME:
+		fltGround -= (fltTime - CORPSE_TIME) / SINK_TIME * 0.6
+	fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], fltGround, minf(1.0, fltDelta * 10.0))
+
+
+## How long zombie intIndex stays down after a knockdown, getting up included.
+func down_time(intIndex: int) -> float:
+	return DOWN_TIME + float(intIndex % 5) * 0.25 * DOWN_VARIATION
+
+
+## 0 standing .. 1 lying flat, for a zombie in any state.
+func fall_amount(intIndex: int) -> float:
+	var intState := intStateArray[intIndex]
+	if intState < STATE_DOWN:
+		return 0.0
+	var fltTime := fltStateTimeArray[intIndex]
+	if fltTime < FALL_TIME:
+		var fltT := fltTime / FALL_TIME
+		return fltT * fltT  # speeding up as it drops, like falling
+	if intState == STATE_DOWN:
+		var fltUntilUp := down_time(intIndex) - fltTime
+		if fltUntilUp < GETUP_TIME:
+			return smoothstep(0.0, 1.0, fltUntilUp / GETUP_TIME)
+	return 1.0
+
+
+## Bring a dead zombie back as a fresh one, out of the player's sight.
+func _respawn(intIndex: int) -> void:
+	var vc2PlayerPos := _player_xz()
+	var vc2Pos := vc2PosArray[intIndex]
+	for intAttempt in 40:
+		vc2Pos = Vector2(_objRng.randf_range(-fltArenaHalf + 2.0, fltArenaHalf - 2.0),
+				_objRng.randf_range(-fltArenaHalf + 2.0, fltArenaHalf - 2.0))
+		if vc2Pos.distance_to(vc2PlayerPos) > RESPAWN_MIN_DISTANCE and not objFlow.is_blocked(vc2Pos):
+			break
+	vc2PosArray[intIndex] = vc2Pos
+	fltHeightArray[intIndex] = objFlow.height_at(vc2Pos)
+	vc2VelocityArray[intIndex] = Vector2.ZERO
+	fltHealthArray[intIndex] = ZOMBIE_HEALTH
+	fltStateTimeArray[intIndex] = 0.0
+	intStateArray[intIndex] = STATE_IDLE
+	_fresh_look(intIndex)
+
+
+## A respawned zombie is a "new" one: give it fresh clothes.
+func _fresh_look(intIndex: int) -> void:
+	fltTintSeedArray[intIndex] = _objRng.randf()
+
+
+## Melee hit. Every standing zombie within fltRange metres of vc3Origin and
+## within fltHalfAngle radians of vc2Forward (XZ) is hit, nearest first, up
+## to dicHit.max_targets of them. Works on the simulation data, so it hits
+## zombies in any render tier. dicHit:
+##   damage       health taken (zombies have ZOMBIE_HEALTH)
+##   knockback    m/s the hit sends them flying at
+##   sideways     -1..1: how much the knock goes to the side (+1 = toward
+##                the attacker's left), for the direction of a swing
+##   knockdown    true: survivors are knocked down, false: they stagger
+##   max_targets  how many zombies one hit can connect with
+## Returns how many zombies were hit.
+func hit_arc(vc3Origin: Vector3, vc2Forward: Vector2, fltRange: float, fltHalfAngle: float, dicHit: Dictionary) -> int:
+	if intCount == 0:
+		return 0
+	var vc2Origin := Vector2(vc3Origin.x, vc3Origin.z)
+	var vc2Fwd := vc2Forward.normalized()
+	# the attacker's left, in XZ: forward (x, z) turned a quarter to the left
+	var vc2Left := Vector2(vc2Fwd.y, -vc2Fwd.x)
+	var fltCosLimit := cos(fltHalfAngle)
+	var fltRangeSq := fltRange * fltRange
+	var fltInvCell := 1.0 / HASH_CELL
+	var intCellX0 := clampi(int((vc2Origin.x - fltRange + fltArenaHalf) * fltInvCell) - 1, 0, _intHashWidth - 1)
+	var intCellX1 := clampi(int((vc2Origin.x + fltRange + fltArenaHalf) * fltInvCell) + 1, 0, _intHashWidth - 1)
+	var intCellY0 := clampi(int((vc2Origin.y - fltRange + fltArenaHalf) * fltInvCell) - 1, 0, _intHashWidth - 1)
+	var intCellY1 := clampi(int((vc2Origin.y + fltRange + fltArenaHalf) * fltInvCell) + 1, 0, _intHashWidth - 1)
+	var intCandidateArray := PackedInt64Array()
+	for intCellY in range(intCellY0, intCellY1 + 1):
+		for intCellX in range(intCellX0, intCellX1 + 1):
+			var intCell := intCellY * _intHashWidth + intCellX
+			for intKey in range(_intCellStartArray[intCell], _intCellEndArray[intCell]):
+				var intIndex := _intKeyArray[intKey] & INDEX_MASK
+				if intIndex >= intCount or intStateArray[intIndex] >= STATE_DOWN:
+					continue
+				if absf(fltHeightArray[intIndex] - vc3Origin.y) > 1.2:
+					continue
+				var vc2Diff := vc2PosArray[intIndex] - vc2Origin
+				var fltDistSq := vc2Diff.length_squared()
+				if fltDistSq > fltRangeSq:
+					continue
+				# right on top of us always counts; otherwise it must be in the arc
+				if fltDistSq > 0.09 and vc2Diff.dot(vc2Fwd) < fltCosLimit * sqrt(fltDistSq):
+					continue
+				intCandidateArray.append((int(fltDistSq * 1000.0) << INDEX_BITS) | intIndex)
+	intCandidateArray.sort()
+	var intHits := mini(intCandidateArray.size(), int(dicHit.get("max_targets", 4)))
+	var fltDamage: float = dicHit.get("damage", 30.0)
+	var fltKnock: float = dicHit.get("knockback", 3.0)
+	var fltSideways: float = dicHit.get("sideways", 0.0)
+	var bolKnockdown: bool = dicHit.get("knockdown", false)
+	for intHit in intHits:
+		var intIndex := intCandidateArray[intHit] & INDEX_MASK
+		var vc2Diff := vc2PosArray[intIndex] - vc2Origin
+		var fltDist := vc2Diff.length()
+		var vc2Away := vc2Diff / fltDist if fltDist > 0.01 else vc2Fwd
+		var vc2Dir := (vc2Away + vc2Left * fltSideways).normalized()
+		# the far end of the reach hits a bit softer
+		var fltPower := lerpf(1.0, 0.7, clampf(fltDist / fltRange, 0.0, 1.0))
+		vc2VelocityArray[intIndex] = vc2Dir * fltKnock * fltPower
+		fltHealthArray[intIndex] -= fltDamage * fltPower
+		# face the hit, so knockdowns fall away from it, onto their backs
+		var fltFaceYaw := atan2(vc2Away.x, vc2Away.y)
+		fltYawArray[intIndex] = fltFaceYaw
+		fltTargetYawArray[intIndex] = fltFaceYaw
+		fltStateTimeArray[intIndex] = 0.0
+		if fltHealthArray[intIndex] <= 0.0:
+			intStateArray[intIndex] = STATE_DEAD
+			dicStats.kills += 1
+			_intLyingCount += 1
+		elif bolKnockdown:
+			intStateArray[intIndex] = STATE_DOWN
+			_intLyingCount += 1
+		else:
+			intStateArray[intIndex] = STATE_STAGGER
+	return intHits
 
 
 ## Store a zombie's new position and advance its height, heading and stride.
@@ -604,6 +888,7 @@ func _update_tiers(fltDelta: float) -> void:
 	var fltMidEnd := fltMidRadius + MID_FADE_BAND
 	var fltMidEndSq := fltMidEnd * fltMidEnd
 	var bolAtlas := _bolAtlasReady
+	var bolAnyLying := _intLyingCount > 0
 	_intNearKeyArray.resize(0)
 	_intMidCount = 0
 	_intFarCount = 0
@@ -625,16 +910,25 @@ func _update_tiers(fltDelta: float) -> void:
 			var fltRankDist := sqrt(fltDistSq)
 			if intTierArray[intIndex] == TIER_NEAR:
 				fltRankDist = maxf(fltRankDist - fltNearCapMargin, 0.0)
+			if bolAnyLying and intStateArray[intIndex] >= STATE_DOWN:
+				# lying zombies look much better in 3D than as flat sprites
+				fltRankDist = maxf(fltRankDist - LYING_NEAR_BONUS, 0.0)
 			_intNearKeyArray.append((int(fltRankDist * 1000.0) << INDEX_BITS) | intIndex)
 			continue
 		if _intAgentSlotArray[intIndex] != -1:
 			continue  # fading out of 3D: drawn in the pool pass below
+		var fltFrame := floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+		var bolLying := false
+		if bolAnyLying and intStateArray[intIndex] >= STATE_DOWN and fall_amount(intIndex) > 0.5:
+			bolLying = true
+			fltFrame = LYING_FRAME
 		if bolAtlas and fltDistSq < fltMidEndSq:
 			intTierArray[intIndex] = TIER_MID
 			var fltToFar := 0.0
 			if fltDistSq > fltMidSq:
 				fltToFar = (sqrt(fltDistSq) - fltMidRadius) / MID_FADE_BAND
-				_put_far(intIndex, 1.0 - fltToFar)
+				if not bolLying:
+					_put_far(intIndex, 1.0 - fltToFar)
 			# written out here (rather than _put_mid) since most zombies come through here
 			var intOffset := _intMidCount * STRIDE
 			_fltMidBufferArray[intOffset] = fltScale
@@ -643,13 +937,15 @@ func _update_tiers(fltDelta: float) -> void:
 			_fltMidBufferArray[intOffset + 5] = fltScale
 			_fltMidBufferArray[intOffset + 10] = fltScale
 			_fltMidBufferArray[intOffset + 11] = vc2Pos.y
-			_fltMidBufferArray[intOffset + 12] = floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+			_fltMidBufferArray[intOffset + 12] = fltFrame
 			_fltMidBufferArray[intOffset + 13] = fltYawArray[intIndex]
 			_fltMidBufferArray[intOffset + 14] = intVariantArray[intIndex] + fltToFar * DROP_SCALE
 			_fltMidBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
 			_intMidCount += 1
 		else:
 			intTierArray[intIndex] = TIER_FAR
+			if bolLying:
+				continue  # the far triangles are always upright; corpses that far away aren't missed
 			var intOffset := _intFarCount * STRIDE
 			_fltFarBufferArray[intOffset] = fltScale
 			_fltFarBufferArray[intOffset + 3] = vc2Pos.x
@@ -732,7 +1028,7 @@ func _update_tiers(fltDelta: float) -> void:
 			nodZombie.set_fade(fltFade)
 		var vc2Pos := vc2PosArray[intAgent]
 		nodZombie.transform = Transform3D(Basis(Vector3.UP, fltYawArray[intAgent]), Vector3(vc2Pos.x, fltHeightArray[intAgent], vc2Pos.y))
-		nodZombie.set_walk_phase(fltPhaseArray[intAgent])
+		_show_reaction(nodZombie, intAgent)
 		if fltFade < 1.0:
 			_put_mid(intAgent, fltFade)  # the billboard shows the pixels the body doesn't
 		if not bolWanted:
@@ -749,6 +1045,28 @@ func _update_tiers(fltDelta: float) -> void:
 	dicStats.far = _intFarCount
 
 
+## Pose a 3D zombie for what its agent is doing: walking, grabbing at the
+## player, reeling from a hit, or falling, lying and getting up.
+func _show_reaction(nodZombie: Zombie, intIndex: int) -> void:
+	var intState := intStateArray[intIndex]
+	var fltTime := fltStateTimeArray[intIndex]
+	if intState == STATE_CHASE and fltTime > 0.0:
+		nodZombie.set_reaction(Zombie.REACT_REACH, fposmod(_fltTime * 0.9 + fltTintSeedArray[intIndex], 1.0), 0.0)
+	elif intState == STATE_STAGGER:
+		nodZombie.set_reaction(Zombie.REACT_STAGGER, minf(fltTime / STAGGER_TIME, 1.0), 0.0)
+	elif intState >= STATE_DOWN:
+		var fltFall := fall_amount(intIndex)
+		if fltTime < FALL_TIME:
+			# going over: arms flung up as in the stagger
+			nodZombie.set_reaction(Zombie.REACT_STAGGER, 0.5, fltFall)
+		else:
+			# lying (dead ones stop twitching)
+			var fltTwitch := fposmod(_fltTime / ZombieAnimations.FALLEN_LENGTH + fltTintSeedArray[intIndex], 1.0) if intState == STATE_DOWN else 0.25
+			nodZombie.set_reaction(Zombie.REACT_FALLEN, fltTwitch, fltFall)
+	else:
+		nodZombie.set_reaction(Zombie.REACT_WALK, fltPhaseArray[intIndex], 0.0)
+
+
 ## Add a billboard for zombie intIndex. fltDrop (0..1) is the share of its
 ## pixels it leaves out, for the dithered cross-fade (see zombie_dither.gdshaderinc).
 func _put_mid(intIndex: int, fltDrop: float) -> void:
@@ -763,7 +1081,10 @@ func _put_mid(intIndex: int, fltDrop: float) -> void:
 	_fltMidBufferArray[intOffset + 5] = fltScale
 	_fltMidBufferArray[intOffset + 10] = fltScale
 	_fltMidBufferArray[intOffset + 11] = vc2Pos.y
-	_fltMidBufferArray[intOffset + 12] = floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+	var fltFrame := floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+	if intStateArray[intIndex] >= STATE_DOWN and fall_amount(intIndex) > 0.5:
+		fltFrame = LYING_FRAME
+	_fltMidBufferArray[intOffset + 12] = fltFrame
 	_fltMidBufferArray[intOffset + 13] = fltYawArray[intIndex]
 	_fltMidBufferArray[intOffset + 14] = intVariantArray[intIndex] + fltDrop * DROP_SCALE
 	_fltMidBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
@@ -827,6 +1148,7 @@ func _build_render() -> void:
 	_resBillboardMaterial.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
 	_resBillboardMaterial.set_shader_parameter("cols", float(SpriteBaker.COLS))
 	_resBillboardMaterial.set_shader_parameter("rows", float(SpriteBaker.ROWS))
+	_resBillboardMaterial.set_shader_parameter("lying_cell", Vector2(SpriteBaker.FAR_POSE_CELL))
 	_copy_tint_params(_resBillboardMaterial)
 	_resMidMultiMesh = _make_multimesh(resQuad, MAX_ZOMBIES)
 	_make_instance(_resMidMultiMesh, _resBillboardMaterial)

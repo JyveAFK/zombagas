@@ -1,8 +1,8 @@
 extends Node3D
 ## Horde prototype test arena.
 ##
-## The WorldEnvironment and sun live in main.tscn so they can be edited in
-## the editor. The test level, player and horde are still built in code while
+## The WorldEnvironment, sun and player (player/player.tscn) live in
+## main.tscn so they can be edited in the editor. The test level, player and horde are still built in code while
 ## those systems are changing; the level can move into the scene once its
 ## layout matters.
 
@@ -10,6 +10,7 @@ const ARENA_HALF := 80.0
 const START_ZOMBIES := 600
 const PLAYER_START := Vector3(0.0, 0.2, ARENA_HALF - 8.0)
 const OBJECTIVE := Vector3(0.0, 0.0, -ARENA_HALF + 8.0)
+const PLAYER_SCENE := preload("res://player/player.tscn")
 
 var nodPlayer: Player
 var nodHorde: Horde
@@ -22,11 +23,14 @@ func _ready() -> void:
 	_ensure_environment()
 	var objObstacleArray := _build_level()
 
-	nodPlayer = Player.new()
-	nodPlayer.name = "Player"
-	add_child(nodPlayer)
-	nodPlayer.global_position = PLAYER_START
-	nodPlayer.reset_physics_interpolation()  # a teleport, not movement to smooth
+	nodPlayer = get_node_or_null("Player") as Player
+	if nodPlayer == null:
+		push_warning("main.tscn has no Player; adding player/player.tscn at the start.")
+		nodPlayer = PLAYER_SCENE.instantiate() as Player
+		nodPlayer.name = "Player"
+		add_child(nodPlayer)
+		nodPlayer.global_position = PLAYER_START
+		nodPlayer.reset_physics_interpolation()  # a teleport, not movement to smooth
 
 	nodHorde = Horde.new()
 	nodHorde.name = "Horde"
@@ -36,6 +40,7 @@ func _ready() -> void:
 	nodHorde.nodCamera = nodPlayer.nodCamera
 	nodHorde.intInitialCount = START_ZOMBIES
 	add_child(nodHorde)
+	nodPlayer.nodHorde = nodHorde
 
 	_build_hud()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -70,10 +75,15 @@ func _process(fltDelta: float) -> void:
 		"FPS %d  (%.1f ms)   vsync %s" % [Engine.get_frames_per_second(), 1000.0 / maxf(_fltFpsSmooth, 1.0), "on" if bolVsync else "off"],
 		"Zombies: %d simulated + %d far filler   (%d chasing you)" % [nodHorde.intCount, Horde.FILLER_COUNT, dicStats.chasing],
 		"  3D near: %d / cap %d    flipbook mid: %d    posed triangles far: %d" % [dicStats.near, nodHorde.intNearCap, dicStats.mid, dicStats.far],
+		"Fight: %d swings, %d hits, %d kills   knocked/down now: %d   grabbing you: %d%s" % [
+			nodPlayer.intSwings, nodPlayer.intHitsLanded, dicStats.kills, dicStats.knocked, dicStats.grabbing,
+			"   CHARGE %d%%" % roundi(nodPlayer.charge_shown() * 100.0) if nodPlayer.charge_shown() >= 0.0 else ""],
 		"Horde CPU: sim %.2f ms, tiers %.2f ms   flow field rebuild %.0f ms (background thread)" % [dicStats.sim_ms, dicStats.tier_ms, dicStats.flow_ms],
 		"Draw calls: %d   sprite atlas: %s" % [Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), dicStats.atlas],
 		"",
 		"WASD move   Shift sprint   Mouse look   Esc free mouse",
+		"Left mouse: tap to swing (keep tapping for back-and-forth), hold to charge a heavy swing,",
+		"   tap again just after a strong charged swing to shoulder barge",
 		"= / -  add or remove 100 zombies    [ / ]  3D cap -/+ 8",
 		"F2 tier colours (red 3D, yellow sprites, blue far, purple filler)   V vsync   F3 hide this",
 	])
@@ -92,6 +102,11 @@ func _setup_input() -> void:
 	_add_keys("debug_tiers", [KEY_F2])
 	_add_keys("toggle_vsync", [KEY_V])
 	_add_keys("toggle_hud", [KEY_F3])
+	if not InputMap.has_action("attack"):
+		InputMap.add_action("attack")
+		var objClick := InputEventMouseButton.new()
+		objClick.button_index = MOUSE_BUTTON_LEFT
+		InputMap.action_add_event("attack", objClick)
 
 
 func _add_keys(strAction: StringName, intKeyArray: Array) -> void:
