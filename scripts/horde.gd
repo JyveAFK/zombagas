@@ -10,8 +10,9 @@ extends Node3D
 ##   2. Pick a tier by distance from the camera:
 ##        near  -> full 3D ZombieModel from a fixed pool (closest near_cap)
 ##        mid   -> flipbook billboard, one MultiMesh
-##        far   -> swaying triangle, one MultiMesh
-##      plus FILLER_COUNT triangles beyond the arena that are never simulated.
+##        far   -> one triangle carrying a posed zombie image, top gently
+##                 swaying, one MultiMesh
+##      plus FILLER_COUNT far triangles beyond the arena that are never simulated.
 ## All tiers share the same position, heading and walk phase, so a zombie
 ## keeps its stride when it changes tier.
 
@@ -22,7 +23,8 @@ const FILLER_COUNT := 3000
 const STRIDE := 16
 const INDEX_BITS := 20
 const INDEX_MASK := (1 << INDEX_BITS) - 1
-const HASH_CELL := 1.4
+## Must be at least twice the largest separation radius.
+const HASH_CELL := 2.2
 
 const STATE_IDLE := 0
 const STATE_CHASE := 1
@@ -32,14 +34,21 @@ const TIER_FAR := 2
 
 @export var initial_count := 600
 ## Within this many metres of the camera a zombie is drawn in full 3D...
-@export var near_radius := 14.0
+@export var near_radius := 9.0
 ## ...but never more than this many at once (the closest ones win).
-@export var near_cap := 48
+@export var near_cap := 32
 ## Beyond this a zombie is a far triangle instead of a flipbook sprite.
 @export var mid_radius := 55.0
 ## Idle zombies start chasing inside this radius of the player.
 @export var aggro_radius := 35.0
-@export var separation_radius := 0.7
+## Personal space between zombies. Zombies within crowd_space_radius of the
+## player (roughly the 3D range) keep the wider spacing so the crowd around
+## you reads as individuals instead of a clump.
+@export var separation_radius := 0.8
+@export var separation_radius_near := 1.05
+@export var crowd_space_radius := 12.0
+## Chasing zombies stop this far from the player instead of piling in.
+@export var stop_distance := 1.3
 
 var arena_half := 80.0
 var obstacles: Array[Rect2] = []
@@ -75,6 +84,8 @@ var _near_used := 0
 var _near_pool: Array[ZombieModel] = []
 var _mid_mm: MultiMesh
 var _far_mm: MultiMesh
+var _far_inst: MultiMeshInstance3D
+var _filler_inst: MultiMeshInstance3D
 var _mid_buf := PackedFloat32Array()
 var _far_buf := PackedFloat32Array()
 var _billboard_mat: ShaderMaterial
@@ -192,8 +203,8 @@ func _simulate(dt: float) -> void:
 	_keys.sort()
 
 	var pp := _player_xz()
-	var r := separation_radius
-	var r2 := r * r
+	var space2 := crowd_space_radius * crowd_space_radius
+	var stop2 := stop_distance * stop_distance
 	var aggro2 := aggro_radius * aggro_radius
 	var lose := aggro_radius * 1.6
 	var lose2 := lose * lose
@@ -225,7 +236,7 @@ func _simulate(dt: float) -> void:
 
 		var desired := Vector2.ZERO
 		if st == STATE_CHASE:
-			if d2 < 1.0:
+			if d2 < stop2:
 				desired = Vector2.ZERO  # in arm's reach: stop (attacks come in step 2)
 			elif d2 < 9.0:
 				desired = to_p / sqrt(d2) * speed[i]
@@ -238,6 +249,8 @@ func _simulate(dt: float) -> void:
 		var v := vel[i].lerp(desired, minf(1.0, h * 3.0))
 
 		# Separation against the 2x2 hash cells nearest this zombie.
+		var r := separation_radius_near if d2 < space2 else separation_radius
+		var r2 := r * r
 		var push := Vector2.ZERO
 		var cx0 := clampi(int((p.x + half) * inv_cell - 0.5), 0, hw - 2)
 		var cy0 := clampi(int((p.y + half) * inv_cell - 0.5), 0, hw - 2)
@@ -400,9 +413,13 @@ func _update_tiers() -> void:
 
 func _on_baked(tex: Texture2D) -> void:
 	if tex == null:
-		stats.atlas = "unavailable (sprites shown as triangles)"
+		stats.atlas = "unavailable (only 3D zombies are drawn)"
 		return
 	_billboard_mat.set_shader_parameter("atlas", tex)
+	_far_mat.set_shader_parameter("atlas", tex)
+	_filler_mat.set_shader_parameter("atlas", tex)
+	_far_inst.visible = true
+	_filler_inst.visible = true
 	_atlas_ready = true
 	stats.atlas = "ready"
 
@@ -433,16 +450,26 @@ func _build_render() -> void:
 	var tri := _make_triangle_mesh()
 	_far_mat = ShaderMaterial.new()
 	_far_mat.shader = load("res://shaders/zombie_far.gdshader")
+	_far_mat.set_shader_parameter("frames", float(ImpostorBaker.FRAMES))
+	_far_mat.set_shader_parameter("atlas_rows", float(ImpostorBaker.ROWS))
+	_far_mat.set_shader_parameter("pose_row", float(ImpostorBaker.FAR_POSE_ROW))
+	_far_mat.set_shader_parameter("pose_count", float(ImpostorBaker.FAR_POSES))
+	_far_mat.set_shader_parameter("sprite_size", ImpostorBaker.WORLD_SIZE)
+	_far_mat.set_shader_parameter("grow_start", mid_radius)
 	_far_mm = _make_multimesh(tri, MAX_ZOMBIES)
-	_make_instance(_far_mm, _far_mat)
+	_far_inst = _make_instance(_far_mm, _far_mat)
 	_far_buf.resize(MAX_ZOMBIES * STRIDE)
 
 	_filler_mat = _far_mat.duplicate() as ShaderMaterial
 	_filler_mat.set_shader_parameter("drift", true)
 	_filler_mat.set_shader_parameter("debug_color", Color(0.6, 0.3, 1.0))
 	var filler_mm := _make_multimesh(tri, FILLER_COUNT)
-	_make_instance(filler_mm, _filler_mat)
+	_filler_inst = _make_instance(filler_mm, _filler_mat)
 	_fill_filler(filler_mm)
+	# The far tiers show images from the baked atlas, so they appear once
+	# the bake finishes (a second or two after start).
+	_far_inst.visible = false
+	_filler_inst.visible = false
 
 
 func _make_multimesh(mesh: Mesh, n: int) -> MultiMesh:
@@ -468,11 +495,14 @@ func _make_instance(mm: MultiMesh, mat: Material) -> MultiMeshInstance3D:
 	return mi
 
 
+## One triangle big enough to hold a whole sprite cell: at half its height it
+## is exactly one cell wide, so the zombie image fits in the bottom half.
 func _make_triangle_mesh() -> ArrayMesh:
+	var w := ImpostorBaker.WORLD_SIZE
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
-		Vector3(-0.26, 0.0, 0.0), Vector3(0.26, 0.0, 0.0), Vector3(0.0, 1.8, 0.0)])
+		Vector3(-w, 0.0, 0.0), Vector3(w, 0.0, 0.0), Vector3(0.0, 2.0 * w, 0.0)])
 	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)

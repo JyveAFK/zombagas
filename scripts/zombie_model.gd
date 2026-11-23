@@ -60,6 +60,18 @@ func set_pose(phase: float) -> void:
 	_head.rotation = Vector3(0.15, 0.0, 0.28 + c * 0.05)
 
 
+## Static "far" stance for the distant crowd: arms raised and reaching,
+## legs mid-stride. variant 0..3 changes the arm height and stride a little.
+func set_far_pose(variant: int) -> void:
+	var v := float(variant)
+	set_pose(0.2 + v * 0.18)
+	_torso.rotation = Vector3(-0.35, 0.0, (v - 1.5) * 0.05)
+	# both arms stretched out in front, slightly raised, hands close together
+	_arm_l.rotation = Vector3(1.55 + v * 0.05, 0.0, 0.12)
+	_arm_r.rotation = Vector3(1.65 - v * 0.04, 0.0, -0.12)
+	_head.rotation = Vector3(0.1, 0.0, 0.25 - v * 0.15)
+
+
 ## Draw a colour over the whole body (tier debug view). null clears it.
 func set_debug_overlay(mat: Material) -> void:
 	for p in _parts:

@@ -6,6 +6,8 @@ extends Node
 ## frames (FRAMES). The mid-distance billboards pick a row from the angle
 ## between the zombie's heading and the camera, and a column from its walk
 ## phase, so a sprite zombie turns and strides like the 3D one it replaces.
+## One extra row (FAR_POSE_ROW) holds FAR_POSES static poses facing the
+## camera with arms reaching, which the far triangles show.
 ##
 ## Baking at runtime means there are no sprite files to keep in sync with the
 ## model. When real art arrives, the same layout can be baked once in the
@@ -18,6 +20,12 @@ const DIRECTIONS := 8
 const CELL := 128
 ## Metres covered by one atlas cell. The billboard quad uses the same size.
 const WORLD_SIZE := 2.0
+const FAR_POSE_ROW := DIRECTIONS
+const FAR_POSES := 4
+const ROWS := DIRECTIONS + 1
+## Small turns either side of facing the camera, so arms reaching forward
+## aren't hidden behind the body.
+const FAR_POSE_TURN := [-0.6, -0.35, 0.35, 0.6]
 
 var texture: Texture2D
 var failed := false
@@ -63,7 +71,7 @@ func bake() -> void:
 	var model := ZombieModel.new()
 	vp.add_child(model)
 
-	var atlas := Image.create(CELL * FRAMES, CELL * DIRECTIONS, false, Image.FORMAT_RGBA8)
+	var atlas := Image.create(CELL * FRAMES, CELL * ROWS, false, Image.FORMAT_RGBA8)
 	await RenderingServer.frame_post_draw
 	for d in DIRECTIONS:
 		# Row d = the zombie turned d/DIRECTIONS of a full turn away from the
@@ -82,6 +90,20 @@ func bake() -> void:
 				return
 			img.convert(Image.FORMAT_RGBA8)
 			atlas.blit_rect(img, Rect2i(0, 0, CELL, CELL), Vector2i(f * CELL, d * CELL))
+	for v in FAR_POSES:
+		# rotation PI faces the camera
+		model.rotation.y = PI + FAR_POSE_TURN[v]
+		model.set_far_pose(v)
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+		var img := vp.get_texture().get_image()
+		if img == null or img.is_empty():
+			failed = true
+			vp.queue_free()
+			baked.emit(null)
+			return
+		img.convert(Image.FORMAT_RGBA8)
+		atlas.blit_rect(img, Rect2i(0, 0, CELL, CELL), Vector2i(v * CELL, FAR_POSE_ROW * CELL))
 	vp.queue_free()
 	atlas.generate_mipmaps()
 	texture = ImageTexture.create_from_image(atlas)

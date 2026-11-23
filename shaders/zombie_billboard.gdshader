@@ -11,6 +11,7 @@ render_mode unshaded, cull_disabled, shadows_disabled;
 uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
 uniform float frames = 8.0;
 uniform float directions = 8.0;
+uniform float atlas_rows = 9.0; // walk directions + 1 far-pose row
 uniform vec3 tint : source_color = vec3(0.82, 0.8, 0.78);
 uniform bool debug_tint = false;
 uniform vec3 debug_color : source_color = vec3(1.0, 0.8, 0.1);
@@ -35,7 +36,7 @@ void vertex() {
 	float frame = mod(floor(INSTANCE_CUSTOM.r + 0.5), frames);
 	// inset a touch so linear filtering never samples the neighbouring cell
 	vec2 cell_uv = UV * 0.98 + 0.01;
-	atlas_uv = (vec2(frame, row) + cell_uv) / vec2(frames, directions);
+	atlas_uv = (vec2(frame, row) + cell_uv) / vec2(frames, atlas_rows);
 }
 
 void fragment() {
