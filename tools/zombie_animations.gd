@@ -20,6 +20,8 @@ const SAMPLES := 16
 const WALK_LENGTH := 1.4
 const IDLE_LENGTH := 2.4
 const REACH_LENGTH := 1.0
+const STAGGER_LENGTH := 1.0
+const FALLEN_LENGTH := 3.0
 
 
 static func build(nodSkeleton: Skeleton3D, strSkeletonPath: String) -> AnimationLibrary:
@@ -27,7 +29,15 @@ static func build(nodSkeleton: Skeleton3D, strSkeletonPath: String) -> Animation
 	resLibrary.add_animation(&"walk", _make(nodSkeleton, strSkeletonPath, WALK_LENGTH, _walk_pose))
 	resLibrary.add_animation(&"idle", _make(nodSkeleton, strSkeletonPath, IDLE_LENGTH, _idle_pose))
 	resLibrary.add_animation(&"reach", _make(nodSkeleton, strSkeletonPath, REACH_LENGTH, _reach_pose))
+	resLibrary.add_animation(&"stagger", _make(nodSkeleton, strSkeletonPath, STAGGER_LENGTH, _stagger_pose))
+	resLibrary.add_animation(&"fallen", _make(nodSkeleton, strSkeletonPath, FALLEN_LENGTH, _fallen_pose))
 	return resLibrary
+
+
+## A bone's local rotations for a pose given as model-space deltas, as
+## { bone index: Quaternion } for every bone. Used at runtime by the player.
+static func local_rotations(nodSkeleton: Skeleton3D, dicPose: Dictionary) -> Dictionary:
+	return _local_rotations(nodSkeleton, dicPose)
 
 
 # --- poses: t is 0..1 over one loop; return { bone: delta Basis, "@hips_drop": float } ---
@@ -96,6 +106,48 @@ static func _reach_pose(fltT: float) -> Dictionary:
 		"lowerarm_r": _rot(0.1, 0.0, 0.0),
 		"Hand_L": _rot(0.3 + 0.2 * fltCos, 0.0, 0.0),
 		"Hand_R": _rot(0.3 - 0.2 * fltCos, 0.0, 0.0),
+	}
+
+
+## Knocked back by a hit: rocks back on the heels, arms flung up and out,
+## head snapped back. Played once from t = 0 to 1 (it is not a loop, but
+## starts and ends close to the walk so the blend in and out is soft).
+static func _stagger_pose(fltT: float) -> Dictionary:
+	var fltHit := sin(fltT * PI)  # 0 -> 1 -> 0 over the reaction
+	return {
+		"@hips_drop": 0.04 * fltHit,
+		"Thigh_L": _rot(-0.3 * fltHit, 0.0, 0.05),
+		"Thigh_R": _rot(0.2 * fltHit, 0.0, -0.05),
+		"calf_l": _rot(0.2, 0.0, 0.0),
+		"calf_r": _rot(0.3 * fltHit + 0.1, 0.0, 0.0),
+		"spine_01": _rot(0.18 - 0.45 * fltHit, 0.0, 0.1 * fltHit),
+		"spine_02": _rot(0.1 - 0.2 * fltHit, 0.0, 0.0),
+		"head": _rot(0.15 - 0.5 * fltHit, 0.0, 0.2),
+		"UpperArm_L": _arm_forward(true, 0.12 - 0.9 * fltHit) * Basis(Vector3.UP, 0.6 * fltHit),
+		"UpperArm_R": _arm_forward(false, 0.05 - 0.7 * fltHit) * Basis(Vector3.UP, -0.7 * fltHit),
+		"lowerarm_l": _rot(0.2, 0.0, 0.0),
+		"lowerarm_r": _rot(0.15, 0.0, 0.0),
+		"Hand_L": _rot(0.45, 0.0, 0.0),
+		"Hand_R": _rot(0.45, 0.0, 0.0),
+	}
+
+
+## Lying on its back (the zombie scene tips the whole model over; this is
+## the limbs): arms flopped out above the head, knees up a little, the odd
+## twitch so a downed zombie doesn't look like a prop.
+static func _fallen_pose(fltT: float) -> Dictionary:
+	var fltTwitch := maxf(0.0, sin(fltT * TAU * 2.0)) * 0.15
+	return {
+		"Thigh_L": _rot(-0.35, 0.0, 0.12),
+		"Thigh_R": _rot(-0.1 - fltTwitch, 0.0, -0.18),
+		"calf_l": _rot(0.6, 0.0, 0.0),
+		"calf_r": _rot(0.25 + fltTwitch, 0.0, 0.0),
+		"spine_01": _rot(-0.05, 0.0, 0.0),
+		"head": _rot(-0.1, 0.0, 0.35 + fltTwitch * 0.5),
+		"UpperArm_L": Basis(Vector3.BACK, 1.2),
+		"UpperArm_R": Basis(Vector3.BACK, -0.9 + fltTwitch),
+		"lowerarm_l": _rot(0.0, -0.5, 0.0),
+		"lowerarm_r": _rot(0.0, 0.4, 0.0),
 	}
 
 

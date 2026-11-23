@@ -1,6 +1,7 @@
 [gd_scene format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_o5qli"]
+[ext_resource type="PackedScene" path="res://player/player.tscn" id="2_player"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_0wfyh"]
 sky_top_color = Color(0.17, 0.19, 0.25, 1)
@@ -36,3 +37,6 @@ light_energy = 1.1
 shadow_enabled = true
 directional_shadow_mode = 1
 directional_shadow_max_distance = 40.0
+
+[node name="Player" parent="." unique_id=1432972813 instance=ExtResource("2_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 72)
