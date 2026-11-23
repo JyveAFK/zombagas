@@ -68,8 +68,8 @@ func _ready() -> void:
 		if resResult:
 			DirAccess.make_dir_recursive_absolute(BAKED_PATH.get_base_dir())
 			var intError := ResourceSaver.save(resResult, BAKED_PATH)
-			print("Baked %d zombie models to %s (%d KB): %s" % [
-				resResult.resLayerArray.size(), BAKED_PATH, resResult.size_bytes() / 1024, error_string(intError)])
+			print("Baked %d zombie models to %s (%.0f KB): %s" % [
+				resResult.resLayerArray.size(), BAKED_PATH, resResult.size_bytes() / 1024.0, error_string(intError)])
 		get_tree().quit()
 
 
@@ -193,6 +193,7 @@ func _calibrate() -> bool:
 	nodZombie.visible = true
 	if resImage == null or resImage.is_empty():
 		return false
+	@warning_ignore("integer_division")
 	var fltRed := resImage.get_pixel(CELL_W / 2, CELL_H / 2).r
 	_resBakeMaterial.set_shader_parameter("output_to_srgb", absf(fltRed - 0.5) < 0.1)
 	return true

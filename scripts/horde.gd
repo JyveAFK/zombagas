@@ -61,6 +61,9 @@ const TIER_FAR := 2
 @export var fltCrowdSpaceRadius := 12.0
 ## Chasing zombies stop this far from the player instead of piling in.
 @export var fltStopDistance := 1.3
+## Chasing zombies within this distance turn to face the player, even when
+## they are stuck in the crowd or being shoved sideways.
+@export var fltFacePlayerRadius := 6.0
 
 var fltArenaHalf := 80.0
 var objObstacleArray: Array[Rect2] = []
@@ -73,6 +76,7 @@ var vc2PosArray := PackedVector2Array()  ## XZ position
 var fltHeightArray := PackedFloat32Array()  ## height, eased toward the ground grid
 var vc2VelocityArray := PackedVector2Array()
 var fltYawArray := PackedFloat32Array()  ## heading, 0 faces -Z
+var fltTargetYawArray := PackedFloat32Array()  ## heading each zombie turns toward
 var fltSpeedArray := PackedFloat32Array()
 var fltPhaseArray := PackedFloat32Array()  ## walk cycle 0..1
 var fltScaleArray := PackedFloat32Array()
@@ -118,6 +122,10 @@ var _bolAtlasReady := false
 
 
 func _ready() -> void:
+	# Physics interpolation smooths the player and camera between physics
+	# ticks. The horde moves its zombies every rendered frame itself, so it
+	# opts out (otherwise they would lag a tick behind and smear).
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_objRng.seed = 4242
 	objFlow = FlowField.new(fltArenaHalf, 1.0)
 	for objRect in objObstacleArray:
@@ -192,6 +200,7 @@ func set_count(intNewCount: int) -> void:
 	fltHeightArray.resize(intNewCount)
 	vc2VelocityArray.resize(intNewCount)
 	fltYawArray.resize(intNewCount)
+	fltTargetYawArray.resize(intNewCount)
 	fltSpeedArray.resize(intNewCount)
 	fltPhaseArray.resize(intNewCount)
 	fltScaleArray.resize(intNewCount)
@@ -213,6 +222,7 @@ func set_count(intNewCount: int) -> void:
 		fltHeightArray[intIndex] = objFlow.height_at(vc2Pos)
 		vc2VelocityArray[intIndex] = Vector2.ZERO
 		fltYawArray[intIndex] = _objRng.randf() * TAU
+		fltTargetYawArray[intIndex] = fltYawArray[intIndex]
 		# a few runners keep things tense
 		fltSpeedArray[intIndex] = 3.4 if _objRng.randf() < 0.05 else _objRng.randf_range(1.0, 2.2)
 		fltPhaseArray[intIndex] = _objRng.randf()
@@ -253,6 +263,7 @@ func nearest_gap_stats() -> Vector2:
 	if fltGapArray.is_empty():
 		return Vector2.ZERO
 	fltGapArray.sort()
+	@warning_ignore("integer_division")
 	return Vector2(fltGapArray[fltGapArray.size() / 2], fltGapArray[fltGapArray.size() / 20])
 
 
@@ -301,6 +312,14 @@ func _simulate(fltDelta: float) -> void:
 	var fltLose := fltAggroRadius * 1.6
 	var fltLoseSq := fltLose * fltLose
 	var fltMidSq := fltMidRadius * fltMidRadius
+	var fltFaceSq := fltFacePlayerRadius * fltFacePlayerRadius
+	# flow field grid, for the coasting zombies below
+	var vc2FlowOrigin := objFlow.vc2Origin
+	var fltFlowInvCell := 1.0 / objFlow.fltCellSize
+	var intFlowWidth := objFlow.intWidth
+	var intFlowBlockedArray := objFlow.intBlockedArray
+	var fltFlowHeightArray := objFlow.fltHeightArray
+	var fltFlowMaxStep := objFlow.fltMaxStep
 	var intSlice4 := _intFrame & 3
 	var intSlice2 := _intFrame & 1
 	var intContact := 0
@@ -325,24 +344,45 @@ func _simulate(fltDelta: float) -> void:
 		#   mid   (< fltMidRadius): every other frame, cheap spacing (own cell,
 		#         3 neighbours), head for the player
 		#   far:  a quarter per frame, no spacing, head for the player
-		# The timestep scales to match how often a zombie thinks.
+		# Only the decisions are staggered: on the frames in between, a zombie
+		# keeps walking with the velocity it last chose (coasting), so every
+		# zombie still moves every frame and nothing steps or judders.
+		# fltStep is how long the decision lasts, for the velocity smoothing.
 		var bolClose := fltDistSq < fltSpaceSq
 		var fltStep := fltDelta
 		var intMaxNeighbours := MAX_NEIGHBOURS
+		var bolThink := true
 		if fltDistSq > fltMidSq:
-			if (intIndex & 3) != intSlice4:
-				continue
+			bolThink = (intIndex & 3) == intSlice4
 			fltStep = fltDelta * 4.0
 			intMaxNeighbours = 0
 		elif not bolClose:
-			if (intIndex & 1) != intSlice2:
-				continue
+			bolThink = (intIndex & 1) == intSlice2
 			fltStep = fltDelta * 2.0
 			intMaxNeighbours = 3
-		elif vc2VelocityArray[intIndex].length_squared() < 0.04 and (intIndex & 1) != intSlice2:
-			continue  # close but standing in the queue: every other frame is plenty
 		elif vc2VelocityArray[intIndex].length_squared() < 0.04:
+			# close but standing in the queue: every other frame is plenty
+			bolThink = (intIndex & 1) == intSlice2
 			fltStep = fltDelta * 2.0
+		if not bolThink:
+			# Coast: keep walking with the last velocity. Written out here
+			# rather than calling FlowField, since it runs for most of the
+			# horde every frame.
+			var vc2CoastVel := vc2VelocityArray[intIndex]
+			var fltCoastSpeed := vc2CoastVel.length()
+			if fltCoastSpeed > 0.01:
+				var vc2CoastPos := vc2Pos + vc2CoastVel * fltDelta
+				var intFromCell := clampi(int((vc2Pos.y - vc2FlowOrigin.y) * fltFlowInvCell), 0, intFlowWidth - 1) * intFlowWidth \
+						+ clampi(int((vc2Pos.x - vc2FlowOrigin.x) * fltFlowInvCell), 0, intFlowWidth - 1)
+				var intToCell := clampi(int((vc2CoastPos.y - vc2FlowOrigin.y) * fltFlowInvCell), 0, intFlowWidth - 1) * intFlowWidth \
+						+ clampi(int((vc2CoastPos.x - vc2FlowOrigin.x) * fltFlowInvCell), 0, intFlowWidth - 1)
+				if intToCell == intFromCell or (intFlowBlockedArray[intToCell] == 0 \
+						and absf(fltFlowHeightArray[intToCell] - fltFlowHeightArray[intFromCell]) <= fltFlowMaxStep):
+					vc2PosArray[intIndex] = vc2CoastPos
+					fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], fltFlowHeightArray[intToCell], minf(1.0, fltDelta * 10.0))
+				fltPhaseArray[intIndex] = fposmod(fltPhaseArray[intIndex] + fltCoastSpeed * fltDelta * 0.6, 1.0)
+			fltYawArray[intIndex] = lerp_angle(fltYawArray[intIndex], fltTargetYawArray[intIndex], minf(1.0, fltDelta * 6.0))
+			continue
 
 		# Where this zombie wants to go. Heading for the player uses the
 		# flow field: it's one lookup in a map that's already built, as cheap
@@ -431,7 +471,7 @@ func _simulate(fltDelta: float) -> void:
 			var fltDist := sqrt(maxf(fltDistSq, 0.0001))
 			vc2Push -= vc2ToPlayer * ((0.9 - fltDist) / fltDist) * 0.8
 
-		var vc2NewPos := vc2Pos + vc2Vel * fltStep + vc2Push * 0.8
+		var vc2NewPos := vc2Pos + vc2Vel * fltDelta + vc2Push * 0.8
 		if objFlow.move_blocked(vc2Pos, vc2NewPos):
 			var vc2SlideX := Vector2(vc2NewPos.x, vc2Pos.y)
 			var vc2SlideY := Vector2(vc2Pos.x, vc2NewPos.y)
@@ -443,18 +483,29 @@ func _simulate(fltDelta: float) -> void:
 				vc2NewPos = vc2Pos
 		vc2NewPos.x = clampf(vc2NewPos.x, -fltHalf + 0.5, fltHalf - 0.5)
 		vc2NewPos.y = clampf(vc2NewPos.y, -fltHalf + 0.5, fltHalf - 0.5)
-		vc2PosArray[intIndex] = vc2NewPos
-		fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], objFlow.height_at(vc2NewPos), minf(1.0, fltStep * 10.0))
 		vc2VelocityArray[intIndex] = vc2Vel
 		var fltSpeed := vc2Vel.length()
-		if fltSpeed > 0.05:
-			fltYawArray[intIndex] = lerp_angle(fltYawArray[intIndex], atan2(-vc2Vel.x, -vc2Vel.y), minf(1.0, fltStep * 6.0))
-		# ~1.7 m per stride; standing zombies don't animate at all
-		fltPhaseArray[intIndex] = fposmod(fltPhaseArray[intIndex] + fltSpeed * fltStep * 0.6, 1.0)
+		# Facing: chasing zombies near the player face them, even when stuck
+		# or shoved sideways; others face where they walk. Small shoves
+		# don't turn anyone.
+		if intState == STATE_CHASE and fltDistSq < fltFaceSq:
+			fltTargetYawArray[intIndex] = atan2(-vc2ToPlayer.x, -vc2ToPlayer.y)
+		elif fltSpeed > 0.3:
+			fltTargetYawArray[intIndex] = atan2(-vc2Vel.x, -vc2Vel.y)
+		_move_to(intIndex, vc2NewPos, fltSpeed, fltDelta)
 
 	dicStats.chasing = intChasing
 	if nodPlayer:
 		nodPlayer.set("fltCrowdDrag", minf(1.0, intContact / 6.0))
+
+
+## Store a zombie's new position and advance its height, heading and stride.
+func _move_to(intIndex: int, vc2NewPos: Vector2, fltSpeed: float, fltDelta: float) -> void:
+	vc2PosArray[intIndex] = vc2NewPos
+	fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], objFlow.height_at(vc2NewPos), minf(1.0, fltDelta * 10.0))
+	fltYawArray[intIndex] = lerp_angle(fltYawArray[intIndex], fltTargetYawArray[intIndex], minf(1.0, fltDelta * 6.0))
+	# ~1.7 m per stride; standing zombies don't animate at all
+	fltPhaseArray[intIndex] = fposmod(fltPhaseArray[intIndex] + fltSpeed * fltDelta * 0.6, 1.0)
 
 
 # --- tiers & rendering ------------------------------------------------------
@@ -718,6 +769,7 @@ func _fill_filler(resMultiMesh: MultiMesh) -> void:
 		var fltAngle := _objRng.randf() * TAU
 		var fltRadius := sqrt(_objRng.randf_range(fltInner * fltInner, fltOuter * fltOuter))
 		var vc2Centre := Vector2(cos(fltAngle), sin(fltAngle)) * fltRadius
+		@warning_ignore("integer_division")
 		var intMembers := mini(FILLER_COUNT / intClumps + _objRng.randi_range(-20, 20), FILLER_COUNT - intPlaced)
 		for intMember in intMembers:
 			var vc2Pos := vc2Centre + Vector2(_objRng.randfn(0.0, 7.0), _objRng.randfn(0.0, 7.0))

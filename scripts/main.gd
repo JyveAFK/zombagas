@@ -26,6 +26,7 @@ func _ready() -> void:
 	nodPlayer.name = "Player"
 	add_child(nodPlayer)
 	nodPlayer.global_position = PLAYER_START
+	nodPlayer.reset_physics_interpolation()  # a teleport, not movement to smooth
 
 	nodHorde = Horde.new()
 	nodHorde.name = "Horde"
