@@ -5,10 +5,10 @@ extends SceneTree
 ##
 ##   godot --headless --path . -s res://tools/make_player_scene.gd
 
-## Camera pivots at head height, sits off the right shoulder, and stays close.
-const PIVOT_HEIGHT := 1.6
-const SHOULDER_OFFSET := Vector3(0.55, 0.1, 0.0)
-const CAMERA_DISTANCE := 2.3
+## Sized for ThunderRock (about 2.1 m tall). Camera pivots at head height, sits off the right shoulder, and stays close.
+const PIVOT_HEIGHT := 1.85
+const SHOULDER_OFFSET := Vector3(0.65, 0.1, 0.0)
+const CAMERA_DISTANCE := 2.6
 
 
 func _initialize() -> void:
@@ -17,12 +17,12 @@ func _initialize() -> void:
 	nodPlayer.set_script(load("res://scripts/player.gd"))
 
 	var resShape := CapsuleShape3D.new()
-	resShape.radius = 0.35
-	resShape.height = 1.8
+	resShape.radius = 0.4
+	resShape.height = 2.0
 	var nodCollision := CollisionShape3D.new()
 	nodCollision.name = "CollisionShape3D"
 	nodCollision.shape = resShape
-	nodCollision.position.y = 0.9
+	nodCollision.position.y = 1.0
 	_add(nodPlayer, nodCollision, nodPlayer)
 
 	var nodVisual := Node3D.new()

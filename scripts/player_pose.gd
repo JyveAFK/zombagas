@@ -102,13 +102,35 @@ var _trnRestLocalArray: Array[Basis] = []
 var _trnPosedArray: Array[Basis] = []
 var _intPelvis := -1
 var _vc3PelvisRest := Vector3.ZERO
+## Turns each arm from its rest pose to the T-pose the arm angles assume
+## (rigs like Mixamo's rest in an A-pose with the arms down).
+var _trnFixUpperR := Basis.IDENTITY
+var _trnFixUpperL := Basis.IDENTITY
+var _trnFixLowerR := Basis.IDENTITY
+var _trnFixLowerL := Basis.IDENTITY
+
+## Other rigs' names for the bones used here (Mixamo, after any
+## "mixamorig" prefix is dropped), all lower case.
+const BONE_ALIASES := {
+	"pelvis": "hips", "spine_01": "spine", "spine_02": "spine1", "spine_03": "spine2",
+	"neck_01": "neck", "head": "head",
+	"clavicle_l": "leftshoulder", "upperarm_l": "leftarm", "lowerarm_l": "leftforearm", "hand_l": "lefthand",
+	"clavicle_r": "rightshoulder", "upperarm_r": "rightarm", "lowerarm_r": "rightforearm", "hand_r": "righthand",
+	"thigh_l": "leftupleg", "calf_l": "leftleg", "foot_l": "leftfoot", "ball_l": "lefttoebase",
+	"thigh_r": "rightupleg", "calf_r": "rightleg", "foot_r": "rightfoot", "ball_r": "righttoebase",
+}
 
 
 func _init(nodSkeletonIn: Skeleton3D) -> void:
 	nodSkeleton = nodSkeletonIn
 	var intBoneCount := nodSkeleton.get_bone_count()
 	for intBone in intBoneCount:
-		_dicBoneIndex[nodSkeleton.get_bone_name(intBone).to_lower()] = intBone
+		var strName := nodSkeleton.get_bone_name(intBone).to_lower()
+		for strPrefix in ["mixamorig_", "mixamorig:", "mixamorig"]:
+			if strName.begins_with(strPrefix):
+				strName = strName.substr(strPrefix.length())
+				break
+		_dicBoneIndex[strName] = intBone
 	_intOrderArray = _parents_first()
 	_trnRestGlobalArray.resize(intBoneCount)
 	_trnRestLocalArray.resize(intBoneCount)
@@ -120,11 +142,43 @@ func _init(nodSkeletonIn: Skeleton3D) -> void:
 	_intPelvis = bone("pelvis")
 	if _intPelvis != -1:
 		_vc3PelvisRest = nodSkeleton.get_bone_rest(_intPelvis).origin
+	var objFixR := _arm_fix("upperarm_r", "lowerarm_r", "hand_r", Vector3.LEFT)
+	var objFixL := _arm_fix("upperarm_l", "lowerarm_l", "hand_l", Vector3.RIGHT)
+	_trnFixUpperR = objFixR[0]
+	_trnFixLowerR = objFixR[1]
+	_trnFixUpperL = objFixL[0]
+	_trnFixLowerL = objFixL[1]
+
+
+## [upper arm fix, forearm fix]: rotations (model space) that straighten
+## the arm from its rest pose out to vc3Out, the T-pose direction.
+func _arm_fix(strUpper: String, strLower: String, strHand: String, vc3Out: Vector3) -> Array[Basis]:
+	var intUpper := bone(strUpper)
+	var intLower := bone(strLower)
+	var intHand := bone(strHand)
+	if intUpper == -1 or intLower == -1 or intHand == -1:
+		return [Basis.IDENTITY, Basis.IDENTITY]
+	var vc3Shoulder := nodSkeleton.get_bone_global_rest(intUpper).origin
+	var vc3Elbow := nodSkeleton.get_bone_global_rest(intLower).origin
+	var vc3Wrist := nodSkeleton.get_bone_global_rest(intHand).origin
+	var trnUpper := _arc((vc3Elbow - vc3Shoulder).normalized(), vc3Out)
+	var trnLower := _arc((trnUpper * (vc3Wrist - vc3Elbow)).normalized(), vc3Out)
+	return [trnUpper, trnLower]
+
+
+## The shortest rotation turning direction vc3From to vc3To.
+static func _arc(vc3From: Vector3, vc3To: Vector3) -> Basis:
+	if vc3From.is_zero_approx() or vc3From.dot(vc3To) > 0.99999:
+		return Basis.IDENTITY
+	return Basis(Quaternion(vc3From, vc3To))
 
 
 ## Bone index by name, ignoring case (-1 if the rig has no such bone).
 func bone(strName: String) -> int:
-	return _dicBoneIndex.get(strName.to_lower(), -1)
+	var strKey := strName.to_lower()
+	if _dicBoneIndex.has(strKey):
+		return _dicBoneIndex[strKey]
+	return _dicBoneIndex.get(BONE_ALIASES.get(strKey, ""), -1)
 
 
 ## Blend two upper-body poses: fltT 0 = dicA, 1 = dicB.
@@ -175,10 +229,11 @@ func apply(dicUpper: Dictionary, fltRunPhase: float, fltRun: float, fltArmSwing:
 	var trnArmL := Basis(Vector3.UP, -dicUpper.arm_l_yaw - fltSwing) * Basis(Vector3.BACK, -dicUpper.arm_l_drop)
 	var trnUpperR := trnChest * trnArmR
 	var trnUpperL := trnChest * trnArmL
-	_put_delta(dicDelta, "upperarm_r", trnUpperR * trnChest.inverse())
-	_put_delta(dicDelta, "upperarm_l", trnUpperL * trnChest.inverse())
-	_put_delta(dicDelta, "lowerarm_r", trnUpperR * Basis(Vector3.UP, dicUpper.elbow_r) * trnUpperR.inverse())
-	_put_delta(dicDelta, "lowerarm_l", trnUpperL * Basis(Vector3.UP, -dicUpper.elbow_l - absf(fltSwing) * 0.5) * trnUpperL.inverse())
+	# (the fixes first straighten an A-pose rig out into the T-pose)
+	_put_delta(dicDelta, "upperarm_r", trnUpperR * _trnFixUpperR * trnChest.inverse())
+	_put_delta(dicDelta, "upperarm_l", trnUpperL * _trnFixUpperL * trnChest.inverse())
+	_put_delta(dicDelta, "lowerarm_r", trnUpperR * Basis(Vector3.UP, dicUpper.elbow_r) * _trnFixLowerR * trnUpperR.inverse())
+	_put_delta(dicDelta, "lowerarm_l", trnUpperL * Basis(Vector3.UP, -dicUpper.elbow_l - absf(fltSwing) * 0.5) * _trnFixLowerL * trnUpperL.inverse())
 
 	vc3BatDir = trnChest * (Basis(Vector3.UP, dicUpper.bat_yaw) * Basis(Vector3.RIGHT, -dicUpper.bat_pitch) * Vector3.BACK)
 

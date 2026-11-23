@@ -4,8 +4,8 @@
 [ext_resource type="PackedScene" path="res://player/player_model.tscn" id="2_g1dw6"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_yw30f"]
-radius = 0.35
-height = 1.8
+radius = 0.4
+height = 2.0
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_qjkh3"]
 albedo_color = Color(0.52, 0.36, 0.22, 1)
@@ -26,7 +26,7 @@ radius = 0.2
 script = ExtResource("1_rkbax")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=721922168]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.0, 0)
 shape = SubResource("CapsuleShape3D_yw30f")
 
 [node name="Visual" type="Node3D" parent="." unique_id=490962823]
@@ -41,15 +41,15 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.33, 0)
 mesh = SubResource("CylinderMesh_g6k8r")
 
 [node name="CameraYaw" type="Node3D" parent="." unique_id=567331614]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.85, 0)
 
 [node name="CameraPitch" type="Node3D" parent="CameraYaw" unique_id=1814933256]
 transform = Transform3D(1, 0, 0, 0, 0.9800666, 0.19866933, 0, -0.19866933, 0.9800666, 0, 0, 0)
 
 [node name="SpringArm3D" type="SpringArm3D" parent="CameraYaw/CameraPitch" unique_id=1407472708]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.55, 0.1, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.65, 0.1, 0)
 shape = SubResource("SphereShape3D_boad6")
-spring_length = 2.3
+spring_length = 2.6
 margin = 0.2
 
 [node name="Camera3D" type="Camera3D" parent="CameraYaw/CameraPitch/SpringArm3D" unique_id=1826507387]

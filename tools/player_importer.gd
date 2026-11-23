@@ -12,7 +12,8 @@ extends RefCounted
 ##
 ## Two kinds of model work:
 ##   - Rigged (the FBX has a Skeleton3D with skinned meshes): the skeleton and
-##     meshes are used as they are.
+##     meshes are used as they are, with any import scale (Blender's x100)
+##     baked in. Mixamo bone names work too (see PlayerPose).
 ##   - Unrigged modular Synty parts (static meshes named like
 ##     SK_HUMN_BASE_01_13ALWL_HU01_039, where ALWL = lower arm left): the
 ##     parts are merged into one mesh and skinned automatically to the
@@ -152,9 +153,28 @@ static func _copy_skeleton(nodSource: Skeleton3D) -> Skeleton3D:
 # --- rigged model ----------------------------------------------------------------
 
 static func _from_rigged(nodSource: Skeleton3D) -> Node3D:
+	# Blender FBX exports usually put the armature under a node scaled by
+	# 100 (centimetres). Bake that into the skeleton, meshes and skin so the
+	# model is in metres with no scaled nodes: the player's poses, crouch and
+	# bat placement all work in metres.
+	var trnBake := _transform_to(nodSource, nodSource.owner if nodSource.owner else nodSource)
 	var nodModel := _new_model_root()
 	var nodSkeleton := _copy_skeleton(nodSource)
+	var intBoneCount := nodSkeleton.get_bone_count()
+	var trnGlobalArray: Array[Transform3D] = []
+	trnGlobalArray.resize(intBoneCount)
+	for intBone in intBoneCount:
+		var trnRest := nodSource.get_bone_global_rest(intBone)
+		var trnBaked := trnBake * trnRest
+		trnGlobalArray[intBone] = Transform3D(trnBaked.basis.orthonormalized(), trnBaked.origin)
+	for intBone in intBoneCount:
+		var intParent := nodSkeleton.get_bone_parent(intBone)
+		var trnLocal := trnGlobalArray[intBone] if intParent == -1 else trnGlobalArray[intParent].affine_inverse() * trnGlobalArray[intBone]
+		nodSkeleton.set_bone_rest(intBone, trnLocal)
+		nodSkeleton.set_bone_pose(intBone, trnLocal)
 	_add(nodModel, nodSkeleton, nodModel)
+	var fltScale := trnBake.basis.get_scale().x
+	var trnUnscale := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * fltScale), Vector3.ZERO)
 	var intPart := 0
 	for nodNode in nodSource.find_children("*", "MeshInstance3D", true, false):
 		var nodSourceMesh := nodNode as MeshInstance3D
@@ -162,14 +182,68 @@ static func _from_rigged(nodSource: Skeleton3D) -> Node3D:
 			continue
 		var nodBody := MeshInstance3D.new()
 		nodBody.name = "Body" if intPart == 0 else "Body%d" % intPart
-		nodBody.mesh = _save(nodSourceMesh.mesh.duplicate(true), OUTPUT_DIR.path_join("player_mesh_%d.res" % intPart))
+		var trnMesh := trnBake * _transform_below(nodSourceMesh, nodSource)
+		nodBody.mesh = _save(_baked_mesh(nodSourceMesh.mesh, trnMesh), OUTPUT_DIR.path_join("player_mesh_%d.res" % intPart))
 		if nodSourceMesh.skin:
-			nodBody.skin = _save(nodSourceMesh.skin.duplicate(true), OUTPUT_DIR.path_join("player_skin_%d.res" % intPart))
-		nodBody.material_override = _material(nodSourceMesh.mesh.surface_get_material(0))
+			var resSkin := nodSourceMesh.skin.duplicate(true) as Skin
+			# a bind maps mesh space to bone space; both are now baked
+			for intBind in resSkin.get_bind_count():
+				resSkin.set_bind_pose(intBind, trnUnscale * resSkin.get_bind_pose(intBind) * trnMesh.affine_inverse())
+			nodBody.skin = _save(resSkin, OUTPUT_DIR.path_join("player_skin_%d.res" % intPart))
+		var resOverride := _rigged_material(nodSourceMesh.mesh.surface_get_material(0))
+		if resOverride:
+			nodBody.material_override = resOverride
 		_add(nodSkeleton, nodBody, nodModel)
 		nodBody.skeleton = NodePath("..")
 		intPart += 1
 	return nodModel
+
+
+## Meshes keep the FBX's own materials when it found their textures (put
+## the textures next to the FBX in player/models/). Otherwise the Synty atlas
+## material ("Apoc...") uses the first image in player/textures/, and any
+## other material gets a plain stand-in colour so the shape still reads.
+static func _rigged_material(resOriginal: Material) -> Material:
+	if resOriginal is StandardMaterial3D and (resOriginal as StandardMaterial3D).albedo_texture:
+		return null
+	var strName := resOriginal.resource_name if resOriginal else ""
+	if strName.to_lower().begins_with("apoc") or strName == "":
+		return _material(resOriginal)
+	var strPath := OUTPUT_DIR.path_join("player_%s.tres" % strName.to_snake_case().replace(".", "_"))
+	var resMaterial: StandardMaterial3D
+	if ResourceLoader.exists(strPath):
+		resMaterial = load(strPath) as StandardMaterial3D
+	if resMaterial == null:
+		resMaterial = StandardMaterial3D.new()
+		resMaterial.roughness = 0.8
+		resMaterial.albedo_color = Color(0.12, 0.11, 0.12) if strName.to_lower().contains("hair") else Color(0.2, 0.22, 0.25)
+		ResourceSaver.save(resMaterial, strPath)
+	return load(strPath)
+
+
+## A copy of resSource with every vertex moved by trnBake (normals turned).
+static func _baked_mesh(resSource: Mesh, trnBake: Transform3D) -> Mesh:
+	if trnBake.is_equal_approx(Transform3D.IDENTITY):
+		return resSource.duplicate(true)
+	var resOut := ArrayMesh.new()
+	var trnNormal := trnBake.basis.orthonormalized()
+	for intSurface in resSource.get_surface_count():
+		var objArrays := resSource.surface_get_arrays(intSurface)
+		var vc3VertexArray: PackedVector3Array = objArrays[Mesh.ARRAY_VERTEX]
+		for intIndex in vc3VertexArray.size():
+			vc3VertexArray[intIndex] = trnBake * vc3VertexArray[intIndex]
+		objArrays[Mesh.ARRAY_VERTEX] = vc3VertexArray
+		if objArrays[Mesh.ARRAY_NORMAL] != null:
+			var vc3NormalArray: PackedVector3Array = objArrays[Mesh.ARRAY_NORMAL]
+			for intIndex in vc3NormalArray.size():
+				vc3NormalArray[intIndex] = (trnNormal * vc3NormalArray[intIndex]).normalized()
+			objArrays[Mesh.ARRAY_NORMAL] = vc3NormalArray
+		objArrays[Mesh.ARRAY_TANGENT] = null  # stale after the move; no normal maps on the player yet
+		var intFlags: int = resSource.surface_get_format(intSurface) & ~Mesh.ARRAY_FORMAT_TANGENT
+		intFlags &= ~((1 << Mesh.ARRAY_MAX) - 1)  # keep only the flag bits
+		resOut.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, objArrays, [], {}, intFlags)
+		resOut.surface_set_material(intSurface, resSource.surface_get_material(intSurface))
+	return resOut
 
 
 static func _save(resResource: Resource, strPath: String) -> Resource:
@@ -406,6 +480,17 @@ static func _transform_to(nodNode: Node3D, nodRoot: Node) -> Transform3D:
 		nodCurrent = nodCurrent.get_parent()
 	if nodRoot is Node3D:
 		trnOut = (nodRoot as Node3D).transform * trnOut
+	return trnOut
+
+
+## nodNode's transform relative to its ancestor nodAncestor.
+static func _transform_below(nodNode: Node3D, nodAncestor: Node) -> Transform3D:
+	var trnOut := Transform3D.IDENTITY
+	var nodCurrent: Node = nodNode
+	while nodCurrent != null and nodCurrent != nodAncestor:
+		if nodCurrent is Node3D:
+			trnOut = (nodCurrent as Node3D).transform * trnOut
+		nodCurrent = nodCurrent.get_parent()
 	return trnOut
 
 
