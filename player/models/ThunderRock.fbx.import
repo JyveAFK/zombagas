@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://cxpfe4y85i5ew"
-path="res://.godot/imported/Goth1.fbx-7bba63bef9d84a5caf9c3fe69b03e79d.scn"
+uid="uid://cdxqci5pu6egj"
+path="res://.godot/imported/ThunderRock.fbx-0a42e0bf10b04f50efbd6fd1c471e341.scn"
 
 [deps]
 
-source_file="res://player/models/Goth1.fbx"
-dest_files=["res://.godot/imported/Goth1.fbx-7bba63bef9d84a5caf9c3fe69b03e79d.scn"]
+source_file="res://player/models/ThunderRock.fbx"
+dest_files=["res://.godot/imported/ThunderRock.fbx-0a42e0bf10b04f50efbd6fd1c471e341.scn"]
 
 [params]
 

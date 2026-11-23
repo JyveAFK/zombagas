@@ -12,6 +12,10 @@ const POSE_TABLE := {
 const POSES := ["CARRY", "LIGHT_WINDUP", "LIGHT_CONTACT", "LIGHT_FOLLOW", "BACK_CONTACT", "HEAVY_WINDUP", "HEAVY_CONTACT", "HEAVY_FOLLOW", "BARGE", "RUN"]
 
 var _intFrame := 0
+## [PlayerPose, upper pose, run amount, bat, hand bone] per model. Posed
+## every frame: a pose set before the first frame can be reset to the rest
+## pose when the skeleton first updates.
+var _objModelArray := []
 var _strOut := "pose_sheet.png"
 
 
@@ -40,11 +44,9 @@ func _initialize() -> void:
 		var objPose := PlayerPose.new(nodSkeleton)
 		var strPose: String = POSES[intPose]
 		var dicUpper: Dictionary = POSE_TABLE[strPose]
-		objPose.apply(dicUpper, 0.25, 1.0 if strPose == "RUN" else 0.0, 1.0)
 		var nodBat := Player.make_bat()
 		nodModel.add_child(nodBat)
-		var intHand := objPose.bone("hand_r")
-		nodBat.transform = Player.bat_transform(nodSkeleton.get_bone_global_pose(intHand).origin, objPose.vc3BatDir)
+		_objModelArray.append([objPose, dicUpper, 1.0 if strPose == "RUN" else 0.0, nodBat])
 		var nodLabel := Label3D.new()
 		nodLabel.text = strPose
 		nodLabel.position = vc3Spot + Vector3(0, 2.05, 0)
@@ -52,14 +54,19 @@ func _initialize() -> void:
 		nodWorld.add_child(nodLabel)
 	var nodCamera := Camera3D.new()
 	nodCamera.projection = Camera3D.PROJECTION_ORTHOGONAL
-	nodCamera.size = 5.2
-	nodCamera.position = Vector3(0, -0.25, 10)
+	nodCamera.size = 5.6
+	nodCamera.position = Vector3(0, -0.1, 10)
 	nodWorld.add_child(nodCamera)
 	nodCamera.make_current()
 
 
 func _process(_fltDelta: float) -> bool:
 	_intFrame += 1
+	for objModel in _objModelArray:
+		var objPose: PlayerPose = objModel[0]
+		objPose.apply(objModel[1], 0.25, objModel[2], 1.0)
+		var vc3Grip := objPose.nodSkeleton.get_bone_global_pose(objPose.bone("hand_r")).origin
+		(objModel[3] as Node3D).transform = Player.bat_transform(vc3Grip, objPose.vc3BatDir)
 	if _intFrame == 5:
 		root.get_texture().get_image().save_png(_strOut)
 		print("saved ", _strOut)
