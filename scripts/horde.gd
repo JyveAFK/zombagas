@@ -31,6 +31,10 @@ const MAX_NEIGHBOURS := 8
 ## outside it. 4 keeps roughly the near spacing; further out allows denser.
 const CELL_CAP_CLOSE := 3
 const CELL_CAP_MID := 5
+
+const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
+const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
+
 ## Dithered cross-fades between tiers (no alpha blending, see
 ## shaders/zombie_dither.gdshaderinc): a zombie entering or leaving the 3D
 ## range is drawn as both body and billboard for NEAR_FADE_TIME seconds, and
@@ -45,9 +49,6 @@ const DROP_SCALE := 0.998
 ## one MultiMesh. Zombies cast no real shadows.
 const BLOB_SIZE := 1.2
 const BLOB_STRIDE := 12
-
-const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
-const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
 
 const STATE_IDLE := 0
 const STATE_CHASE := 1
