@@ -11,13 +11,15 @@
 // Per-instance data (INSTANCE_CUSTOM):
 //   r = 0..1, picks the pose variant and the sway phase
 //   g = sway speed jitter
-//   b = model (texture array layer)
+//   b = model (texture array layer); its fraction is the share of pixels
+//       to leave out during a cross-fade (zombie_dither.gdshaderinc)
 //   a = tint seed 0..1 (picks the clothing colours)
 // The instance transform is translation + uniform scale only.
 shader_type spatial;
 render_mode cull_disabled, shadows_disabled;
 
 #include "res://shaders/zombie_tint.gdshaderinc"
+#include "res://shaders/zombie_dither.gdshaderinc"
 
 // One layer per zombie model (see zombies/sprite_baker.gd).
 uniform sampler2DArray albedo_atlas : source_color, filter_linear_mipmap, repeat_disable;
@@ -48,6 +50,7 @@ uniform vec3 debug_color : source_color = vec3(0.2, 0.5, 1.0);
 varying vec2 cell_uv;
 varying flat float pose;
 varying flat float layer;
+varying flat float drop;
 varying flat float seed;
 varying flat vec3 b_right;
 varying flat vec3 b_fwd;
@@ -56,7 +59,8 @@ void vertex() {
 	// Where this vertex sits inside the sprite cell (0..1 inside the image).
 	cell_uv = vec2(VERTEX.x / sprite_width + 0.5, 1.0 - VERTEX.y / sprite_height);
 	pose = floor(INSTANCE_CUSTOM.r * pose_count);
-	layer = INSTANCE_CUSTOM.b;
+	layer = zombie_layer(INSTANCE_CUSTOM.b);
+	drop = zombie_drop(INSTANCE_CUSTOM.b);
 	seed = INSTANCE_CUSTOM.a;
 
 	vec3 inst = MODEL_MATRIX[3].xyz;
@@ -88,6 +92,9 @@ void vertex() {
 
 void fragment() {
 	if (cell_uv.x < 0.0 || cell_uv.x > 1.0 || cell_uv.y < 0.0 || cell_uv.y > 1.0) {
+		discard;
+	}
+	if (drop > 0.0 && zombie_dither(FRAGCOORD.xy) >= 1.0 - drop) {
 		discard;
 	}
 	vec2 uv = (vec2(pose_col + pose, pose_row) + cell_uv * 0.98 + 0.01) / vec2(cols, rows);

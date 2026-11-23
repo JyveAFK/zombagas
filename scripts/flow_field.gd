@@ -29,6 +29,9 @@ var intHeight: int
 var intBlockedArray := PackedByteArray()
 ## Ground height of each cell (0 until bake_heights runs).
 var fltHeightArray := PackedFloat32Array()
+## Ground normal of each cell (straight up until bake_heights runs, and on
+## anything steeper than 60 degrees), for laying blob shadows on ramps.
+var vc3NormalArray := PackedVector3Array()
 ## Tallest step a zombie can walk up or down between neighbouring cells.
 var fltMaxStep := 0.5
 ## Current direction per cell (unit vector, or zero where unreachable).
@@ -52,6 +55,8 @@ func _init(fltHalfExtent: float, fltCellSizeIn: float) -> void:
 	vc2Origin = Vector2(-fltHalfExtent, -fltHalfExtent)
 	intBlockedArray.resize(intWidth * intHeight)
 	fltHeightArray.resize(intWidth * intHeight)
+	vc3NormalArray.resize(intWidth * intHeight)
+	vc3NormalArray.fill(Vector3.UP)
 	vc2DirArray.resize(intWidth * intHeight)
 
 
@@ -86,10 +91,24 @@ func bake_heights(objSpace: PhysicsDirectSpaceState3D, fltTop := 60.0, intMask :
 				continue
 			var intCell := intCellY * intWidth + intCellX
 			fltHeightArray[intCell] = dicHit.position.y
+			vc3NormalArray[intCell] = dicHit.normal if dicHit.normal.y > 0.5 else Vector3.UP
 			if dicHit.normal.y < fltMinNormalY:
 				intBlockedArray[intCell] = 1
 	intTargetCell = -1  # force a rebuild with the new heights
 	print("FlowField: baked %d cell heights in %d ms" % [intWidth * intHeight, (Time.get_ticks_usec() - intStartUsec) / 1000])
+
+
+## The ground grid as a texture for shaders (blob shadows): one texel per
+## cell, red = height, green and blue = the ground normal's x and z.
+func ground_texture() -> ImageTexture:
+	var fltDataArray := PackedFloat32Array()
+	fltDataArray.resize(intWidth * intHeight * 3)
+	for intCell in intWidth * intHeight:
+		fltDataArray[intCell * 3] = fltHeightArray[intCell]
+		fltDataArray[intCell * 3 + 1] = vc3NormalArray[intCell].x
+		fltDataArray[intCell * 3 + 2] = vc3NormalArray[intCell].z
+	var resImage := Image.create_from_data(intWidth, intHeight, false, Image.FORMAT_RGBF, fltDataArray.to_byte_array())
+	return ImageTexture.create_from_image(resImage)
 
 
 ## Height of the cell under a world position.

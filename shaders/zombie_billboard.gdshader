@@ -14,13 +14,15 @@
 // Per-instance data (INSTANCE_CUSTOM), written by horde.gd every frame:
 //   r = walk-cycle frame index (0..frames-1)
 //   g = zombie heading (yaw, radians; 0 faces -Z)
-//   b = model (texture array layer)
+//   b = model (texture array layer); its fraction is the share of pixels
+//       to leave out during a cross-fade (zombie_dither.gdshaderinc)
 //   a = tint seed 0..1 (picks the clothing colours)
 // The instance transform is translation + uniform scale only.
 shader_type spatial;
 render_mode cull_disabled, shadows_disabled;
 
 #include "res://shaders/zombie_tint.gdshaderinc"
+#include "res://shaders/zombie_dither.gdshaderinc"
 
 uniform sampler2DArray albedo_atlas : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2DArray normal_atlas : filter_linear_mipmap, repeat_disable;
@@ -37,6 +39,7 @@ uniform vec3 debug_color : source_color = vec3(1.0, 0.8, 0.1);
 
 varying vec2 atlas_uv;
 varying flat float layer;
+varying flat float drop;
 varying flat float seed;
 varying flat float mirror;
 varying flat vec3 b_right;
@@ -77,13 +80,17 @@ void vertex() {
 		cell_uv.x = 1.0 - cell_uv.x;
 	}
 	atlas_uv = (cell + cell_uv) / vec2(cols, rows);
-	layer = INSTANCE_CUSTOM.b;
+	layer = zombie_layer(INSTANCE_CUSTOM.b);
+	drop = zombie_drop(INSTANCE_CUSTOM.b);
 	seed = INSTANCE_CUSTOM.a;
 	b_right = right;
 	b_fwd = to_cam;
 }
 
 void fragment() {
+	if (drop > 0.0 && zombie_dither(FRAGCOORD.xy) < drop) {
+		discard;
+	}
 	vec4 c = texture(albedo_atlas, vec3(atlas_uv, layer));
 	vec3 nm = texture(normal_atlas, vec3(atlas_uv, layer)).rgb;
 	vec2 nxy = nm.xy * 2.0 - 1.0;
