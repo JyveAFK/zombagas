@@ -1,9 +1,10 @@
 extends Node3D
 ## Horde prototype test arena.
 ##
-## Everything is built in code so this prototype has no hand-made scene
-## content to keep in sync while the systems are still changing. Later steps
-## can move the level into a proper .tscn once its layout matters.
+## The WorldEnvironment and sun live in main.tscn so they can be edited in
+## the editor. The test level, player and horde are still built in code while
+## those systems are changing; the level can move into the scene once its
+## layout matters.
 
 const ARENA_HALF := 80.0
 const START_ZOMBIES := 600
@@ -18,7 +19,7 @@ var _fps_smooth := 60.0
 
 func _ready() -> void:
 	_setup_input()
-	_build_environment()
+	_ensure_environment()
 	var obstacles := _build_level()
 
 	player = Player.new()
@@ -101,39 +102,15 @@ func _add_keys(action: StringName, keys: Array) -> void:
 		InputMap.action_add_event(action, ev)
 
 
-func _build_environment() -> void:
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.17, 0.19, 0.25)
-	sky_mat.sky_horizon_color = Color(0.55, 0.45, 0.38)
-	sky_mat.ground_horizon_color = Color(0.36, 0.31, 0.27)
-	sky_mat.ground_bottom_color = Color(0.1, 0.1, 0.1)
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.7
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.glow_enabled = true
-	# Fog sells the distance and hides the far tier's simplicity.
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.45, 0.4, 0.36)
-	env.fog_density = 0.008
-	env.fog_sky_affect = 0.5
-	var world_env := WorldEnvironment.new()
-	world_env.environment = env
-	add_child(world_env)
-
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-32, -40, 0)
-	sun.light_color = Color(1.0, 0.82, 0.66)
-	sun.light_energy = 1.1
-	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 40.0
-	add_child(sun)
+## Use the WorldEnvironment and sun authored in main.tscn so they can be
+## tweaked in the editor. Defaults are only created if the scene lacks them.
+func _ensure_environment() -> void:
+	if find_children("*", "WorldEnvironment", true, false).is_empty():
+		push_warning("main.tscn has no WorldEnvironment; adding the default one.")
+		add_child(SceneDefaults.make_world_environment())
+	if find_children("*", "DirectionalLight3D", true, false).is_empty():
+		push_warning("main.tscn has no DirectionalLight3D; adding the default sun.")
+		add_child(SceneDefaults.make_sun())
 
 
 ## Ground, scattered boxes for the horde to flow around, and the objective
