@@ -211,6 +211,8 @@ static func build_baker_scene() -> String:
 	nodViewport.add_child(nodZombie)
 	nodZombie.owner = nodBaker
 
+	SpriteBaker.build_status_ui(nodBaker, true)
+
 	var intError := _save_scene(nodBaker, BAKER_SCENE_PATH)
 	return "baker scene -> %s: %s" % [BAKER_SCENE_PATH, error_string(intError)]
 
@@ -381,8 +383,7 @@ static func _build_tint_ids(dicGroupArray: Array, dicTextures: Dictionary) -> Te
 		var colColor: Color = dicGroup.colors[0]
 		intBaseArray.append(PackedInt32Array([colColor.r8, colColor.g8, colColor.b8]))
 	for intY in intHeight:
-		@warning_ignore("integer_division")
-		var intCellY := intY * TINT_IDS_SIZE / intHeight
+		var intCellY := floori(float(intY * TINT_IDS_SIZE) / intHeight)
 		for intX in intWidth:
 			var intOffset := (intY * intWidth + intX) * 3
 			var intRed := intBaseDataArray[intOffset]
@@ -400,8 +401,7 @@ static func _build_tint_ids(dicGroupArray: Array, dicTextures: Dictionary) -> Te
 						bolAllMatch = false
 						break
 				if bolAllMatch:
-					@warning_ignore("integer_division")
-					resIds.set_pixel(intX * TINT_IDS_SIZE / intWidth, intCellY, Color8(intGroup + 1, 0, 0))
+					resIds.set_pixel(floori(float(intX * TINT_IDS_SIZE) / intWidth), intCellY, Color8(intGroup + 1, 0, 0))
 					break
 	DirAccess.make_dir_recursive_absolute(TINT_IDS_PATH.get_base_dir())
 	ResourceSaver.save(ImageTexture.create_from_image(resIds), TINT_IDS_PATH)

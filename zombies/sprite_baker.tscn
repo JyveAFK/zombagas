@@ -2,7 +2,6 @@
 
 [ext_resource type="Script" path="res://zombies/sprite_baker.gd" id="1_3ajel"]
 [ext_resource type="PackedScene" path="res://zombies/zombie.tscn" id="2_recfa"]
-[ext_resource type="Script" path="res://zombies/zombie.gd" id="3_k7ywu"]
 
 [sub_resource type="Environment" id="Environment_t3tl3"]
 
@@ -27,7 +26,33 @@ size = 2.0
 near = 0.1
 far = 20.0
 
-[node name="Zombie" type="CharacterBody3D" parent="SubViewport" unique_id=1686638208 instance=ExtResource("2_recfa")]
-collision_layer = 2
-collision_mask = 0
-script = ExtResource("3_k7ywu")
+[node name="Zombie" parent="SubViewport" unique_id=1686638208 instance=ExtResource("2_recfa")]
+
+[node name="Status" type="CanvasLayer" parent="." unique_id=219143395]
+
+[node name="Panel" type="PanelContainer" parent="Status" unique_id=1375995525]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 16.0
+offset_bottom = 16.0
+
+[node name="Box" type="VBoxContainer" parent="Status/Panel" unique_id=1300240127]
+layout_mode = 2
+
+[node name="StatusLabel" type="Label" parent="Status/Panel/Box" unique_id=1138006637]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+text = "Sprite baker: waiting to start"
+autowrap_mode = 3
+
+[node name="ProgressBar" type="ProgressBar" parent="Status/Panel/Box" unique_id=1795140985]
+custom_minimum_size = Vector2(520, 20)
+layout_mode = 2
+
+[node name="Preview" type="TextureRect" parent="Status/Panel/Box" unique_id=2102843059]
+texture_filter = 1
+custom_minimum_size = Vector2(128, 192)
+layout_mode = 2
+size_flags_horizontal = 0
+expand_mode = 1
+stretch_mode = 5
