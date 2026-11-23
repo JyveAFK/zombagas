@@ -38,10 +38,10 @@
 [ext_resource type="ArrayMesh" path="res://player/model/player_mesh_16.res" id="36_3xile"]
 [ext_resource type="Skin" path="res://player/model/player_skin_16.res" id="37_k6sfa"]
 
-[node name="Model" type="Node3D" unique_id=1891281200]
+[node name="Model" type="Node3D" unique_id=1248167597]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
 
-[node name="Skeleton" type="Skeleton3D" parent="." unique_id=1392096838]
+[node name="Skeleton" type="Skeleton3D" parent="." unique_id=1326933075]
 bones/0/name = "mixamorig_Hips"
 bones/0/parent = -1
 bones/0/rest = Transform3D(1, 0, 0, 0, 1, 7.54979e-08, 0, -7.54979e-08, 1, 0, 1.270972, -0.18853025)
@@ -379,103 +379,103 @@ bones/47/position = Vector3(-1.7881393e-07, 0.14106551, 0)
 bones/47/rotation = Quaternion(0, 1.8626451e-09, 7.450581e-09, 1)
 bones/47/scale = Vector3(1, 1, 1.0000001)
 
-[node name="Body" type="MeshInstance3D" parent="Skeleton" unique_id=1811175829]
+[node name="Char_Damned_BackPack_001" type="MeshInstance3D" parent="Skeleton" unique_id=770976202]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("2_kmssu")
 skin = ExtResource("3_6inaw")
 skeleton = NodePath("..")
 
-[node name="Body1" type="MeshInstance3D" parent="Skeleton" unique_id=2123890926]
+[node name="Char_Damned_Backpack_Fuel_002" type="MeshInstance3D" parent="Skeleton" unique_id=1170559459]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("4_i726v")
 skin = ExtResource("5_tr8rx")
 skeleton = NodePath("..")
 
-[node name="Body2" type="MeshInstance3D" parent="Skeleton" unique_id=295542999]
+[node name="Char_Damned_Backpack_Vent_001" type="MeshInstance3D" parent="Skeleton" unique_id=2068179518]
 material_override = ExtResource("6_rpbn1")
 mesh = ExtResource("7_06021")
 skin = ExtResource("8_bmhq8")
 skeleton = NodePath("..")
 
-[node name="Body3" type="MeshInstance3D" parent="Skeleton" unique_id=1551667906]
+[node name="Char_Damned_Hand_Left_002" type="MeshInstance3D" parent="Skeleton" unique_id=347622114]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("9_26105")
 skin = ExtResource("10_6yt6p")
 skeleton = NodePath("..")
 
-[node name="Body4" type="MeshInstance3D" parent="Skeleton" unique_id=1494508142]
+[node name="Char_Damned_Hand_Left_003" type="MeshInstance3D" parent="Skeleton" unique_id=1286037535]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("11_0yxqf")
 skin = ExtResource("12_rfgqc")
 skeleton = NodePath("..")
 
-[node name="Body5" type="MeshInstance3D" parent="Skeleton" unique_id=822545659]
+[node name="Char_Damned_Shoulder_Left_001" type="MeshInstance3D" parent="Skeleton" unique_id=419180500]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("13_l5qxc")
 skin = ExtResource("14_ft7k6")
 skeleton = NodePath("..")
 
-[node name="Body6" type="MeshInstance3D" parent="Skeleton" unique_id=755335401]
+[node name="Char_Damned_Shoulder_Left_Trim_002" type="MeshInstance3D" parent="Skeleton" unique_id=717617610]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("15_00xkq")
 skin = ExtResource("16_8yl48")
 skeleton = NodePath("..")
 
-[node name="Body7" type="MeshInstance3D" parent="Skeleton" unique_id=1907591878]
+[node name="Char_Damned_Shoulder_Left_Trim_003" type="MeshInstance3D" parent="Skeleton" unique_id=1525135739]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("17_owonf")
 skin = ExtResource("18_admof")
 skeleton = NodePath("..")
 
-[node name="Body8" type="MeshInstance3D" parent="Skeleton" unique_id=1320988064]
+[node name="Char_Damned_Shoulder_Right_001" type="MeshInstance3D" parent="Skeleton" unique_id=1515962544]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("19_gtvf7")
 skin = ExtResource("20_7r5r6")
 skeleton = NodePath("..")
 
-[node name="Body9" type="MeshInstance3D" parent="Skeleton" unique_id=2111752044]
+[node name="Char_Stavik_001" type="MeshInstance3D" parent="Skeleton" unique_id=1465377085]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("21_u112d")
 skin = ExtResource("22_rc632")
 skeleton = NodePath("..")
 
-[node name="Body10" type="MeshInstance3D" parent="Skeleton" unique_id=216069524]
+[node name="Plane_274" type="MeshInstance3D" parent="Skeleton" unique_id=677853924]
 material_override = ExtResource("23_rvc76")
 mesh = ExtResource("24_o0g1d")
 skin = ExtResource("25_13152")
 skeleton = NodePath("..")
 
-[node name="Body11" type="MeshInstance3D" parent="Skeleton" unique_id=1589287874]
+[node name="Plane_279" type="MeshInstance3D" parent="Skeleton" unique_id=799041440]
 material_override = ExtResource("23_rvc76")
 mesh = ExtResource("26_o7yby")
 skin = ExtResource("27_uceey")
 skeleton = NodePath("..")
 
-[node name="Body12" type="MeshInstance3D" parent="Skeleton" unique_id=1868407859]
+[node name="SK_ELVN_BASE_01_01HEAD_EV01_003" type="MeshInstance3D" parent="Skeleton" unique_id=210771532]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("28_d6e4b")
 skin = ExtResource("29_io8bj")
 skeleton = NodePath("..")
 
-[node name="Body13" type="MeshInstance3D" parent="Skeleton" unique_id=236975985]
+[node name="SK_ELVN_BASE_01_01HEAD_EV01_004" type="MeshInstance3D" parent="Skeleton" unique_id=493831907]
 material_override = ExtResource("6_rpbn1")
 mesh = ExtResource("30_cstxx")
 skin = ExtResource("31_thvo1")
 skeleton = NodePath("..")
 
-[node name="Body14" type="MeshInstance3D" parent="Skeleton" unique_id=600307833]
+[node name="SK_ELVN_BASE_01_05EYEL_EV01_002" type="MeshInstance3D" parent="Skeleton" unique_id=99978820]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("32_nlhiw")
 skin = ExtResource("33_i8t1w")
 skeleton = NodePath("..")
 
-[node name="Body15" type="MeshInstance3D" parent="Skeleton" unique_id=917056020]
+[node name="SK_ELVN_BASE_01_06EYER_EV01_002" type="MeshInstance3D" parent="Skeleton" unique_id=1864036337]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("34_olwbd")
 skin = ExtResource("35_ituvb")
 skeleton = NodePath("..")
 
-[node name="Body16" type="MeshInstance3D" parent="Skeleton" unique_id=1637212593]
+[node name="SK_ELVN_BASE_01_35NOSE_EV01_002" type="MeshInstance3D" parent="Skeleton" unique_id=2023702435]
 material_override = ExtResource("1_dwktb")
 mesh = ExtResource("36_3xile")
 skin = ExtResource("37_k6sfa")
