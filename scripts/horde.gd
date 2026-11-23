@@ -69,10 +69,19 @@ const TIER_FAR := 2
 @export var intInitialCount := 600
 ## The zombie models to spawn. Each zombie picks one at random.
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
-## Within this many metres of the camera a zombie is drawn in full 3D...
+## A zombie that comes within this many metres of the camera swaps to a
+## full 3D body...
 @export var fltNearRadius := 9.0
-## ...but never more than this many at once (the closest ones win).
+## ...and only swaps back to a billboard once it is further than this, so
+## zombies hovering at the edge don't flip back and forth.
+@export var fltNearExitRadius := 11.0
+## Never more than this many 3D zombies at once (the closest ones win).
 @export var intNearCap := 32
+## When the cap is full, a zombie that already has a 3D body counts as this
+## many metres closer than it is, so a newcomer only takes its place when it
+## is clearly nearer. Stops two zombies at about the same distance from
+## trading the last 3D body every frame.
+@export var fltNearCapMargin := 1.5
 ## Beyond this a zombie is a far triangle instead of a flipbook sprite.
 @export var fltMidRadius := 55.0
 ## Idle zombies start chasing inside this radius of the player.
@@ -116,6 +125,7 @@ var dicStats := {
 	"near": 0, "mid": 0, "far": 0, "chasing": 0,
 	"sim_ms": 0.0, "tier_ms": 0.0, "flow_ms": 0.0,
 	"atlas": "baking",
+	"near_entries": 0,  # zombies given a 3D body so far (for tests)
 }
 
 var _objRng := RandomNumberGenerator.new()
@@ -587,7 +597,7 @@ func _update_tiers(fltDelta: float) -> void:
 	var vc3Cam := nodCamera.global_position if nodCamera else Vector3.ZERO
 	# small hysteresis band so zombies on the 3D boundary don't swap back and forth
 	var fltNearInSq := fltNearRadius * fltNearRadius
-	var fltNearOutSq := (fltNearRadius + 2.0) * (fltNearRadius + 2.0)
+	var fltNearOutSq := fltNearExitRadius * fltNearExitRadius
 	# Between fltMidRadius and fltMidRadius + MID_FADE_BAND a zombie is drawn
 	# as both a billboard and a far triangle, dithered from one to the other.
 	var fltMidSq := fltMidRadius * fltMidRadius
@@ -611,7 +621,11 @@ func _update_tiers(fltDelta: float) -> void:
 		var fltCamDz := vc2Pos.y - vc3Cam.z
 		var fltDistSq := fltCamDx * fltCamDx + fltCamDz * fltCamDz
 		if fltDistSq < (fltNearOutSq if intTierArray[intIndex] == TIER_NEAR else fltNearInSq):
-			_intNearKeyArray.append((int(fltDistSq * 100.0) << INDEX_BITS) | intIndex)
+			# rank by distance, with a head start for zombies already in 3D
+			var fltRankDist := sqrt(fltDistSq)
+			if intTierArray[intIndex] == TIER_NEAR:
+				fltRankDist = maxf(fltRankDist - fltNearCapMargin, 0.0)
+			_intNearKeyArray.append((int(fltRankDist * 1000.0) << INDEX_BITS) | intIndex)
 			continue
 		if _intAgentSlotArray[intIndex] != -1:
 			continue  # fading out of 3D: drawn in the pool pass below
@@ -671,6 +685,7 @@ func _update_tiers(fltDelta: float) -> void:
 				nodZombie.set_body_scale(fltScaleArray[intIndex])
 				nodZombie.set_fade(fltFadeArray[intIndex])
 				nodZombie.visible = true
+				dicStats.near_entries += 1
 		if intRank < intUsed and _intAgentSlotArray[intIndex] != -1:
 			intTierArray[intIndex] = TIER_NEAR
 			_intNearStampArray[intIndex] = _intFrame
@@ -700,9 +715,18 @@ func _update_tiers(fltDelta: float) -> void:
 		var fltFade := minf(fltOldFade + fltFadeStep, 1.0) if bolWanted else maxf(fltOldFade - fltFadeStep, 0.0)
 		fltFadeArray[intAgent] = fltFade
 		if fltFade <= 0.0 and not bolWanted:
+			# Fade-out finished: the billboard takes over completely, this
+			# same frame. (Freeing the slot without drawing the billboard
+			# left the zombie invisible for one frame: a flicker at the end
+			# of every fade back to billboard.)
 			_intSlotAgentArray[intSlot] = -1
 			_intAgentSlotArray[intAgent] = -1
 			nodZombie.visible = false
+			intTierArray[intAgent] = TIER_MID
+			if bolAtlas:
+				_put_mid(intAgent, 0.0)
+			else:
+				_put_far(intAgent, 0.0)
 			continue
 		if fltFade != fltOldFade:
 			nodZombie.set_fade(fltFade)
