@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="ZombieRoster" format=3]
+
+[ext_resource type="Material" path="res://zombies/materials/zombie_body.tres" id="1_dbw8p"]
+[ext_resource type="Script" path="res://zombies/zombie_roster.gd" id="4_da2eb"]
+[ext_resource type="Script" path="res://zombies/zombie_variant.gd" id="5_5quy4"]
+[ext_resource type="Resource" path="res://zombies/variants/sk_zombie_biker_male_01.tres" id="6_qoa22"]
+
+[resource]
+script = ExtResource("4_da2eb")
+resVariantArray = Array[ExtResource("5_5quy4")]([ExtResource("6_qoa22")])
+resMaterial = ExtResource("1_dbw8p")

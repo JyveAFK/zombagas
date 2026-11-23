@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dr2gqm28ug0aw"
-path="res://.godot/imported/horde-prototype.png-6a630f2f4b41676860386b1f6987be5a.ctex"
+uid="uid://qrkuv2qagvae"
+path="res://.godot/imported/PolygonZombie_Texture_01_B.png-2a5338706b832f5e49e2cef068acfe8e.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://docs/horde-prototype.png"
-dest_files=["res://.godot/imported/horde-prototype.png-6a630f2f4b41676860386b1f6987be5a.ctex"]
+source_file="res://zombies/textures/PolygonZombie_Texture_01_B.png"
+dest_files=["res://.godot/imported/PolygonZombie_Texture_01_B.png-2a5338706b832f5e49e2cef068acfe8e.ctex"]
 
 [params]
 

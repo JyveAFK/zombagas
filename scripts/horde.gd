@@ -6,15 +6,16 @@ extends Node3D
 ## Each frame:
 ##   1. Simulate: follow the flow field (or wander if the player is far),
 ##      push apart from neighbours, slide along obstacles. Zombies beyond
-##      mid_radius only think every 4th frame, at 4x the timestep.
+##      fltMidRadius only think every 4th frame, at 4x the timestep.
 ##   2. Pick a tier by distance from the camera:
-##        near  -> full 3D ZombieModel from a fixed pool (closest near_cap)
+##        near  -> full 3D zombie.tscn from a fixed pool (closest intNearCap)
 ##        mid   -> flipbook billboard, one MultiMesh
 ##        far   -> one triangle carrying a posed zombie image, top gently
 ##                 swaying, one MultiMesh
 ##      plus FILLER_COUNT far triangles beyond the arena that are never simulated.
-## All tiers share the same position, heading and walk phase, so a zombie
-## keeps its stride when it changes tier.
+## All tiers share the same position, heading, walk phase, model and tint
+## seed, so a zombie keeps its look and stride when it changes tier. Sprites
+## come from SpriteBaker: one texture-array layer per model.
 
 const MAX_ZOMBIES := 4000
 const MAX_NEAR := 128
@@ -25,6 +26,14 @@ const INDEX_BITS := 20
 const INDEX_MASK := (1 << INDEX_BITS) - 1
 ## Must be at least twice the largest separation radius.
 const HASH_CELL := 2.2
+const MAX_NEIGHBOURS := 8
+## How many zombies a hash cell (2.2 m square) may hold before others queue
+## outside it. 4 keeps roughly the near spacing; further out allows denser.
+const CELL_CAP_CLOSE := 3
+const CELL_CAP_MID := 5
+
+const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
+const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
 
 const STATE_IDLE := 0
 const STATE_CHASE := 1
@@ -32,509 +41,699 @@ const TIER_NEAR := 0
 const TIER_MID := 1
 const TIER_FAR := 2
 
-@export var initial_count := 600
+@export var intInitialCount := 600
+## The zombie models to spawn. Each zombie picks one at random.
+@export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
 ## Within this many metres of the camera a zombie is drawn in full 3D...
-@export var near_radius := 9.0
+@export var fltNearRadius := 9.0
 ## ...but never more than this many at once (the closest ones win).
-@export var near_cap := 32
+@export var intNearCap := 32
 ## Beyond this a zombie is a far triangle instead of a flipbook sprite.
-@export var mid_radius := 55.0
+@export var fltMidRadius := 55.0
 ## Idle zombies start chasing inside this radius of the player.
-@export var aggro_radius := 35.0
-## Personal space between zombies. Zombies within crowd_space_radius of the
-## player (roughly the 3D range) keep the wider spacing so the crowd around
-## you reads as individuals instead of a clump.
-@export var separation_radius := 0.8
-@export var separation_radius_near := 1.05
-@export var crowd_space_radius := 12.0
+@export var fltAggroRadius := 35.0
+## Personal space between zombies. Zombies within fltCrowdSpaceRadius of the
+## player (roughly the 3D range) keep the wider spacing and queue behind each
+## other, so the crowd around you reads as individuals instead of a clump.
+## Further out zombies only do cheap spacing, since they're sprites anyway.
+@export var fltSeparationRadius := 0.8
+@export var fltSeparationRadiusNear := 1.1
+@export var fltCrowdSpaceRadius := 12.0
 ## Chasing zombies stop this far from the player instead of piling in.
-@export var stop_distance := 1.3
+@export var fltStopDistance := 1.3
 
-var arena_half := 80.0
-var obstacles: Array[Rect2] = []
-var player: Node3D
-var camera: Camera3D
-var debug_tint := false
+var fltArenaHalf := 80.0
+var objObstacleArray: Array[Rect2] = []
+var nodPlayer: Node3D
+var nodCamera: Camera3D
+var bolDebugTint := false
 
-var count := 0
-var pos := PackedVector2Array()  ## XZ position
-var vel := PackedVector2Array()
-var yaw := PackedFloat32Array()  ## heading, 0 faces -Z
-var speed := PackedFloat32Array()
-var phase := PackedFloat32Array()  ## walk cycle 0..1
-var scale_v := PackedFloat32Array()
-var state := PackedByteArray()
-var tier := PackedByteArray()
+var intCount := 0
+var vc2PosArray := PackedVector2Array()  ## XZ position
+var fltHeightArray := PackedFloat32Array()  ## height, eased toward the ground grid
+var vc2VelocityArray := PackedVector2Array()
+var fltYawArray := PackedFloat32Array()  ## heading, 0 faces -Z
+var fltSpeedArray := PackedFloat32Array()
+var fltPhaseArray := PackedFloat32Array()  ## walk cycle 0..1
+var fltScaleArray := PackedFloat32Array()
+var intStateArray := PackedByteArray()
+var intTierArray := PackedByteArray()
+var intVariantArray := PackedByteArray()  ## model index in the roster
+var fltTintSeedArray := PackedFloat32Array()  ## picks clothing colours, see zombie_tint.gdshaderinc
 
-var flow: FlowField
-var stats := {
+var objFlow: FlowField
+var dicStats := {
 	"near": 0, "mid": 0, "far": 0, "chasing": 0,
 	"sim_ms": 0.0, "tier_ms": 0.0, "flow_ms": 0.0,
 	"atlas": "baking",
 }
 
-var _rng := RandomNumberGenerator.new()
-var _frame := 0
-var _time := 0.0
-var _hash_w := 0
-var _keys := PackedInt64Array()
-var _near_keys := PackedInt64Array()
-var _near_used := 0
+var _objRng := RandomNumberGenerator.new()
+var _intFrame := 0
+var _fltTime := 0.0
+var _intHashWidth := 0
+var _intKeyArray := PackedInt64Array()
+var _intCellStartArray := PackedInt32Array()
+var _intCellEndArray := PackedInt32Array()
+var _intNearKeyArray := PackedInt64Array()
 
-var _near_pool: Array[ZombieModel] = []
-var _mid_mm: MultiMesh
-var _far_mm: MultiMesh
-var _far_inst: MultiMeshInstance3D
-var _filler_inst: MultiMeshInstance3D
-var _mid_buf := PackedFloat32Array()
-var _far_buf := PackedFloat32Array()
-var _billboard_mat: ShaderMaterial
-var _far_mat: ShaderMaterial
-var _filler_mat: ShaderMaterial
-var _debug_overlay: StandardMaterial3D
-var _atlas_ready := false
+var _nodNearPoolArray: Array[Zombie] = []
+## Which agent each pooled 3D zombie shows (-1 = free), and the reverse.
+## Assignments stick while an agent stays near, so meshes only swap when a
+## new zombie enters the 3D range.
+var _intSlotAgentArray := PackedInt32Array()
+var _intAgentSlotArray := PackedInt32Array()
+var _intNearStampArray := PackedInt32Array()
+var _resMidMultiMesh: MultiMesh
+var _resFarMultiMesh: MultiMesh
+var _nodFarInstance: MultiMeshInstance3D
+var _nodFillerInstance: MultiMeshInstance3D
+var _fltMidBufferArray := PackedFloat32Array()
+var _fltFarBufferArray := PackedFloat32Array()
+var _resBillboardMaterial: ShaderMaterial
+var _resFarMaterial: ShaderMaterial
+var _resFillerMaterial: ShaderMaterial
+var _resDebugOverlay: StandardMaterial3D
+var _bolAtlasReady := false
 
 
 func _ready() -> void:
-	_rng.seed = 4242
-	flow = FlowField.new(arena_half, 1.0)
-	for r in obstacles:
-		flow.block_rect(r.grow(0.4))
-	_hash_w = int(ceil(arena_half * 2.0 / HASH_CELL)) + 1
+	_objRng.seed = 4242
+	objFlow = FlowField.new(fltArenaHalf, 1.0)
+	for objRect in objObstacleArray:
+		objFlow.block_rect(objRect.grow(0.4))
+	_intHashWidth = int(ceil(fltArenaHalf * 2.0 / HASH_CELL)) + 1
+	_intCellStartArray.resize(_intHashWidth * _intHashWidth)
+	_intCellEndArray.resize(_intHashWidth * _intHashWidth)
 	_build_render()
-	set_count(initial_count)
-	flow.request_target(_player_xz())
+	set_count(intInitialCount)
+	objFlow.request_target(_player_xz())
 
-	var baker := ImpostorBaker.new()
-	add_child(baker)
-	baker.baked.connect(_on_baked)
-	baker.bake()
+	_load_or_bake_sprites()
+	_bake_terrain()
+
+
+## Sample the level's ground heights once its collision is in the physics
+## world, so zombies follow ramps, stairs and terraces.
+func _bake_terrain() -> void:
+	await get_tree().physics_frame
+	if not is_inside_tree():
+		return
+	objFlow.bake_heights(get_world_3d().direct_space_state)
+	for intIndex in intCount:
+		fltHeightArray[intIndex] = objFlow.height_at(vc2PosArray[intIndex])
+
+
+## Use the saved bake if it matches the roster, otherwise bake in memory.
+func _load_or_bake_sprites() -> void:
+	if ResourceLoader.exists(SpriteBaker.BAKED_PATH):
+		var resSaved := load(SpriteBaker.BAKED_PATH) as SpriteBake
+		if SpriteBaker.matches(resSaved, resRoster):
+			_on_baked(resSaved)
+			dicStats.atlas = "loaded"
+			return
+		push_warning("Saved zombie sprites don't match the roster; baking at startup. Run zombies/sprite_baker.tscn to fix.")
+	var nodBaker := BAKER_SCENE.instantiate() as SpriteBaker
+	nodBaker.resRoster = resRoster
+	add_child(nodBaker)
+	var resResult: SpriteBake = await nodBaker.bake()
+	nodBaker.queue_free()
+	_on_baked(resResult)
 
 
 func _exit_tree() -> void:
-	if flow:
-		flow.finish()
+	if objFlow:
+		objFlow.finish()
 
 
-func _process(delta: float) -> void:
-	step(minf(delta, 0.05))
+func _process(fltDelta: float) -> void:
+	step(minf(fltDelta, 0.05))
 
 
 ## One simulation + render update. Public so the benchmark can drive it.
-func step(dt: float) -> void:
-	_time += dt
-	_frame += 1
-	var t0 := Time.get_ticks_usec()
-	flow.request_target(_player_xz())
-	_simulate(dt)
-	var t1 := Time.get_ticks_usec()
+func step(fltDelta: float) -> void:
+	_fltTime += fltDelta
+	_intFrame += 1
+	var intStartUsec := Time.get_ticks_usec()
+	objFlow.request_target(_player_xz())
+	_simulate(fltDelta)
+	var intSimEndUsec := Time.get_ticks_usec()
 	_update_tiers()
-	var t2 := Time.get_ticks_usec()
-	stats.sim_ms = (t1 - t0) / 1000.0
-	stats.tier_ms = (t2 - t1) / 1000.0
-	stats.flow_ms = flow.last_build_ms
+	var intTierEndUsec := Time.get_ticks_usec()
+	dicStats.sim_ms = (intSimEndUsec - intStartUsec) / 1000.0
+	dicStats.tier_ms = (intTierEndUsec - intSimEndUsec) / 1000.0
+	dicStats.flow_ms = objFlow.fltLastBuildMs
 
 
-func set_count(n: int) -> void:
-	n = clampi(n, 0, MAX_ZOMBIES)
-	var old := count
-	pos.resize(n)
-	vel.resize(n)
-	yaw.resize(n)
-	speed.resize(n)
-	phase.resize(n)
-	scale_v.resize(n)
-	state.resize(n)
-	tier.resize(n)
-	var pp := _player_xz()
-	for i in range(old, n):
-		var p := Vector2.ZERO
-		for attempt in 40:
-			p = Vector2(_rng.randf_range(-arena_half + 2.0, arena_half - 2.0),
-					_rng.randf_range(-arena_half + 2.0, arena_half - 2.0))
-			if p.distance_to(pp) > 20.0 and not flow.is_blocked(p):
+func set_count(intNewCount: int) -> void:
+	intNewCount = clampi(intNewCount, 0, MAX_ZOMBIES)
+	var intOldCount := intCount
+	vc2PosArray.resize(intNewCount)
+	fltHeightArray.resize(intNewCount)
+	vc2VelocityArray.resize(intNewCount)
+	fltYawArray.resize(intNewCount)
+	fltSpeedArray.resize(intNewCount)
+	fltPhaseArray.resize(intNewCount)
+	fltScaleArray.resize(intNewCount)
+	intStateArray.resize(intNewCount)
+	intTierArray.resize(intNewCount)
+	intVariantArray.resize(intNewCount)
+	fltTintSeedArray.resize(intNewCount)
+	_intAgentSlotArray.resize(intNewCount)
+	_intNearStampArray.resize(intNewCount)
+	var vc2PlayerPos := _player_xz()
+	for intIndex in range(intOldCount, intNewCount):
+		var vc2Pos := Vector2.ZERO
+		for intAttempt in 40:
+			vc2Pos = Vector2(_objRng.randf_range(-fltArenaHalf + 2.0, fltArenaHalf - 2.0),
+					_objRng.randf_range(-fltArenaHalf + 2.0, fltArenaHalf - 2.0))
+			if vc2Pos.distance_to(vc2PlayerPos) > 20.0 and not objFlow.is_blocked(vc2Pos):
 				break
-		pos[i] = p
-		vel[i] = Vector2.ZERO
-		yaw[i] = _rng.randf() * TAU
+		vc2PosArray[intIndex] = vc2Pos
+		fltHeightArray[intIndex] = objFlow.height_at(vc2Pos)
+		vc2VelocityArray[intIndex] = Vector2.ZERO
+		fltYawArray[intIndex] = _objRng.randf() * TAU
 		# a few runners keep things tense
-		speed[i] = 3.4 if _rng.randf() < 0.05 else _rng.randf_range(1.0, 2.2)
-		phase[i] = _rng.randf()
-		scale_v[i] = _rng.randf_range(0.9, 1.08)
-		state[i] = STATE_IDLE
-		tier[i] = TIER_FAR
-	count = n
-	_keys.resize(n)
+		fltSpeedArray[intIndex] = 3.4 if _objRng.randf() < 0.05 else _objRng.randf_range(1.0, 2.2)
+		fltPhaseArray[intIndex] = _objRng.randf()
+		fltScaleArray[intIndex] = _objRng.randf_range(0.9, 1.08)
+		intStateArray[intIndex] = STATE_IDLE
+		intTierArray[intIndex] = TIER_FAR
+		intVariantArray[intIndex] = resRoster.pick(_objRng) if resRoster else 0
+		fltTintSeedArray[intIndex] = _objRng.randf()
+		_intAgentSlotArray[intIndex] = -1
+		_intNearStampArray[intIndex] = -1
+	intCount = intNewCount
+	_intKeyArray.resize(intNewCount)
 
 
-func set_debug_tint(on: bool) -> void:
-	debug_tint = on
-	_billboard_mat.set_shader_parameter("debug_tint", on)
-	_far_mat.set_shader_parameter("debug_tint", on)
-	_filler_mat.set_shader_parameter("debug_tint", on)
-	for m in _near_pool:
-		m.set_debug_overlay(_debug_overlay if on else null)
+func set_debug_tint(bolOn: bool) -> void:
+	bolDebugTint = bolOn
+	_resBillboardMaterial.set_shader_parameter("debug_tint", bolOn)
+	_resFarMaterial.set_shader_parameter("debug_tint", bolOn)
+	_resFillerMaterial.set_shader_parameter("debug_tint", bolOn)
+	for nodZombie in _nodNearPoolArray:
+		nodZombie.set_debug_overlay(_resDebugOverlay if bolOn else null)
+
+
+## For tests: (median, 5th percentile) distance from each zombie within
+## fltCrowdSpaceRadius of the player to its nearest neighbour.
+func nearest_gap_stats() -> Vector2:
+	var vc2PlayerPos := _player_xz()
+	var fltGapArray := PackedFloat32Array()
+	var fltLimitSq := fltCrowdSpaceRadius * fltCrowdSpaceRadius
+	for intIndex in intCount:
+		if vc2PosArray[intIndex].distance_squared_to(vc2PlayerPos) > fltLimitSq:
+			continue
+		var fltBestSq := INF
+		for intOther in intCount:
+			if intOther != intIndex:
+				fltBestSq = minf(fltBestSq, vc2PosArray[intIndex].distance_squared_to(vc2PosArray[intOther]))
+		fltGapArray.append(sqrt(fltBestSq))
+	if fltGapArray.is_empty():
+		return Vector2.ZERO
+	fltGapArray.sort()
+	return Vector2(fltGapArray[fltGapArray.size() / 2], fltGapArray[fltGapArray.size() / 20])
 
 
 func _player_xz() -> Vector2:
-	if player == null:
+	if nodPlayer == null:
 		return Vector2.ZERO
-	var p := player.global_position
-	return Vector2(p.x, p.z)
+	var vc3PlayerPos := nodPlayer.global_position
+	return Vector2(vc3PlayerPos.x, vc3PlayerPos.z)
 
 
 # --- simulation -------------------------------------------------------------
 
-func _simulate(dt: float) -> void:
-	var n := count
-	if n == 0:
+func _simulate(fltDelta: float) -> void:
+	var intZombieCount := intCount
+	if intZombieCount == 0:
 		return
-	var half := arena_half
-	var inv_cell := 1.0 / HASH_CELL
-	var hw := _hash_w
+	var fltHalf := fltArenaHalf
+	var fltInvCell := 1.0 / HASH_CELL
+	var intHashWidth := _intHashWidth
 
-	# Spatial hash: sort (cell << INDEX_BITS | index) keys natively, then find
-	# each cell's run with a binary search. No per-cell arrays to clear.
-	for i in n:
-		var p := pos[i]
-		var cx := clampi(int((p.x + half) * inv_cell), 0, hw - 1)
-		var cy := clampi(int((p.y + half) * inv_cell), 0, hw - 1)
-		_keys[i] = ((cy * hw + cx) << INDEX_BITS) | i
-	_keys.sort()
+	# Spatial hash: sort (cell << INDEX_BITS | index) keys natively, then
+	# record where each cell's run starts and ends in the sorted keys.
+	for intIndex in intZombieCount:
+		var vc2Pos := vc2PosArray[intIndex]
+		var intCellX := clampi(int((vc2Pos.x + fltHalf) * fltInvCell), 0, intHashWidth - 1)
+		var intCellY := clampi(int((vc2Pos.y + fltHalf) * fltInvCell), 0, intHashWidth - 1)
+		_intKeyArray[intIndex] = ((intCellY * intHashWidth + intCellX) << INDEX_BITS) | intIndex
+	_intKeyArray.sort()
+	_intCellStartArray.fill(0)
+	_intCellEndArray.fill(0)
+	var intPrevCell := -1
+	for intKey in intZombieCount:
+		var intCell := _intKeyArray[intKey] >> INDEX_BITS
+		if intCell != intPrevCell:
+			_intCellStartArray[intCell] = intKey
+			if intPrevCell != -1:
+				_intCellEndArray[intPrevCell] = intKey
+			intPrevCell = intCell
+	if intPrevCell != -1:
+		_intCellEndArray[intPrevCell] = intZombieCount
 
-	var pp := _player_xz()
-	var space2 := crowd_space_radius * crowd_space_radius
-	var stop2 := stop_distance * stop_distance
-	var aggro2 := aggro_radius * aggro_radius
-	var lose := aggro_radius * 1.6
-	var lose2 := lose * lose
-	var mid2 := mid_radius * mid_radius
-	var slice := _frame & 3
-	var contact := 0
-	var chasing := 0
+	var vc2PlayerPos := _player_xz()
+	var fltSpaceSq := fltCrowdSpaceRadius * fltCrowdSpaceRadius
+	var fltStopSq := fltStopDistance * fltStopDistance
+	var fltAggroSq := fltAggroRadius * fltAggroRadius
+	var fltLose := fltAggroRadius * 1.6
+	var fltLoseSq := fltLose * fltLose
+	var fltMidSq := fltMidRadius * fltMidRadius
+	var intSlice4 := _intFrame & 3
+	var intSlice2 := _intFrame & 1
+	var intContact := 0
+	var intChasing := 0
 
-	for i in n:
-		var p := pos[i]
-		var to_p := pp - p
-		var d2 := to_p.length_squared()
-		var st := state[i]
-		if st == STATE_IDLE and d2 < aggro2:
-			st = STATE_CHASE
-			state[i] = st
-		elif st == STATE_CHASE and d2 > lose2:
-			st = STATE_IDLE
-			state[i] = st
-		if st == STATE_CHASE:
-			chasing += 1
+	for intIndex in intZombieCount:
+		var vc2Pos := vc2PosArray[intIndex]
+		var vc2ToPlayer := vc2PlayerPos - vc2Pos
+		var fltDistSq := vc2ToPlayer.length_squared()
+		var intState := intStateArray[intIndex]
+		if intState == STATE_IDLE and fltDistSq < fltAggroSq:
+			intState = STATE_CHASE
+			intStateArray[intIndex] = intState
+		elif intState == STATE_CHASE and fltDistSq > fltLoseSq:
+			intState = STATE_IDLE
+			intStateArray[intIndex] = intState
+		if intState == STATE_CHASE:
+			intChasing += 1
 
-		# Far zombies think in turns: a quarter of them per frame.
-		var h := dt
-		if d2 > mid2:
-			if (i & 3) != slice:
+		# Behaviour is tiered by distance from the player, like rendering:
+		#   close (< fltCrowdSpaceRadius): every frame, full spacing and queueing
+		#   mid   (< fltMidRadius): every other frame, cheap spacing (own cell,
+		#         3 neighbours), head for the player
+		#   far:  a quarter per frame, no spacing, head for the player
+		# The timestep scales to match how often a zombie thinks.
+		var bolClose := fltDistSq < fltSpaceSq
+		var fltStep := fltDelta
+		var intMaxNeighbours := MAX_NEIGHBOURS
+		if fltDistSq > fltMidSq:
+			if (intIndex & 3) != intSlice4:
 				continue
-			h = dt * 4.0
+			fltStep = fltDelta * 4.0
+			intMaxNeighbours = 0
+		elif not bolClose:
+			if (intIndex & 1) != intSlice2:
+				continue
+			fltStep = fltDelta * 2.0
+			intMaxNeighbours = 3
+		elif vc2VelocityArray[intIndex].length_squared() < 0.04 and (intIndex & 1) != intSlice2:
+			continue  # close but standing in the queue: every other frame is plenty
+		elif vc2VelocityArray[intIndex].length_squared() < 0.04:
+			fltStep = fltDelta * 2.0
 
-		var desired := Vector2.ZERO
-		if st == STATE_CHASE:
-			if d2 < stop2:
-				desired = Vector2.ZERO  # in arm's reach: stop (attacks come in step 2)
-			elif d2 < 9.0:
-				desired = to_p / sqrt(d2) * speed[i]
+		# Where this zombie wants to go. Heading for the player uses the
+		# flow field: it's one lookup in a map that's already built, as cheap
+		# as a straight line, and it stops zombies jamming against walls.
+		var vc2Desired := Vector2.ZERO
+		if intState == STATE_CHASE:
+			if fltDistSq < fltStopSq:
+				vc2Desired = Vector2.ZERO  # in arm's reach: stop (attacks come in step 2)
+			elif fltDistSq < 9.0:
+				vc2Desired = vc2ToPlayer / sqrt(fltDistSq)
 			else:
-				desired = flow.sample(p) * speed[i]
-		elif i % 3 != 0:
-			# idle shuffle; every third idle zombie just stands and sways
-			var a := float(i) * 2.39996 + sin(_time * 0.13 + float(i)) * 2.5
-			desired = Vector2(cos(a), sin(a)) * 0.35
-		var v := vel[i].lerp(desired, minf(1.0, h * 3.0))
+				vc2Desired = objFlow.sample(vc2Pos)
+		elif intIndex % 3 != 0:
+			# Idle: mill about slowly wherever they are (on any level) until
+			# the player comes within fltAggroRadius. Every third one just stands.
+			var fltAngle := float(intIndex) * 2.39996 + sin(_fltTime * 0.13 + float(intIndex)) * 2.5
+			vc2Desired = Vector2(cos(fltAngle), sin(fltAngle)) * 0.25 / fltSpeedArray[intIndex]
 
-		# Separation against the 2x2 hash cells nearest this zombie.
-		var r := separation_radius_near if d2 < space2 else separation_radius
-		var r2 := r * r
-		var push := Vector2.ZERO
-		var cx0 := clampi(int((p.x + half) * inv_cell - 0.5), 0, hw - 2)
-		var cy0 := clampi(int((p.y + half) * inv_cell - 0.5), 0, hw - 2)
-		for oy in 2:
-			var row := (cy0 + oy) * hw + cx0
-			for ox in 2:
-				var cell := row + ox
-				var key_end := (cell + 1) << INDEX_BITS
-				var j := _keys.bsearch(cell << INDEX_BITS)
-				while j < n:
-					var k := _keys[j]
-					if k >= key_end:
-						break
-					j += 1
-					var other := k & INDEX_MASK
-					if other == i:
-						continue
-					var dv := p - pos[other]
-					var dd := dv.length_squared()
-					if dd < r2 and dd > 0.000001:
-						var dist := sqrt(dd)
-						push += dv * ((r - dist) / dist)
+		# Separation. Close zombies check the 2x2 hash cells around them and
+		# also look for someone directly ahead; mid zombies check their own
+		# cell only.
+		var fltRadius := fltSeparationRadiusNear if bolClose else fltSeparationRadius
+		var fltRadiusSq := fltRadius * fltRadius
+		var fltAheadSq := fltRadiusSq * 2.25  # 1.5 r
+		var vc2Push := Vector2.ZERO
+		var intFound := 0
+		var bolBlocked := false
+		if intMaxNeighbours > 0:
+			var fltCellX := (vc2Pos.x + fltHalf) * fltInvCell
+			var fltCellY := (vc2Pos.y + fltHalf) * fltInvCell
+			var intCellX0 := clampi(int(fltCellX - 0.5), 0, intHashWidth - 2) if bolClose else clampi(int(fltCellX), 0, intHashWidth - 1)
+			var intCellY0 := clampi(int(fltCellY - 0.5), 0, intHashWidth - 2) if bolClose else clampi(int(fltCellY), 0, intHashWidth - 1)
+			var intSpan := 2 if bolClose else 1
+			for intOffsetY in intSpan:
+				var intRow := (intCellY0 + intOffsetY) * intHashWidth + intCellX0
+				for intOffsetX in intSpan:
+					var intKey := _intCellStartArray[intRow + intOffsetX]
+					var intKeyEnd := _intCellEndArray[intRow + intOffsetX]
+					while intKey < intKeyEnd and intFound < intMaxNeighbours:
+						var intOther := _intKeyArray[intKey] & INDEX_MASK
+						intKey += 1
+						if intOther == intIndex:
+							continue
+						if absf(fltHeightArray[intOther] - fltHeightArray[intIndex]) > 1.0:
+							continue  # on another level (above or below a ledge)
+						var vc2Diff := vc2Pos - vc2PosArray[intOther]
+						var fltDiffSq := vc2Diff.length_squared()
+						if fltDiffSq < fltRadiusSq and fltDiffSq > 0.000001:
+							var fltDist := sqrt(fltDiffSq)
+							vc2Push += vc2Diff * ((fltRadius - fltDist) / fltDist)
+							intFound += 1
+						# someone close in front of us (dv points from them to us)
+						if bolClose and fltDiffSq < fltAheadSq and -vc2Diff.dot(vc2Desired) > 0.7 * sqrt(fltDiffSq):
+							bolBlocked = true
+		# Queue instead of shoving. A chasing zombie doesn't step into a
+		# hash cell that is already full, and a close zombie also waits when
+		# someone is right in front of it. Without this the back rows push
+		# the front rows together and the crowd packs into a blob.
+		if intState == STATE_CHASE and fltDistSq > fltStopSq + 1.0:
+			var intCellCap := CELL_CAP_CLOSE if bolClose else CELL_CAP_MID
+			var vc2Look := vc2Pos + vc2Desired * HASH_CELL * 0.75
+			var intLookX := clampi(int((vc2Look.x + fltHalf) * fltInvCell), 0, intHashWidth - 1)
+			var intLookY := clampi(int((vc2Look.y + fltHalf) * fltInvCell), 0, intHashWidth - 1)
+			var intLookCell := intLookY * intHashWidth + intLookX
+			var intOwnCell := clampi(int((vc2Pos.y + fltHalf) * fltInvCell), 0, intHashWidth - 1) * intHashWidth + clampi(int((vc2Pos.x + fltHalf) * fltInvCell), 0, intHashWidth - 1)
+			var bolAheadFull := (_intCellEndArray[intLookCell] - _intCellStartArray[intLookCell]) >= intCellCap if intLookCell != intOwnCell \
+					else (_intCellEndArray[intOwnCell] - _intCellStartArray[intOwnCell]) > intCellCap
+			if bolBlocked or bolAheadFull:
+				vc2Desired = Vector2.ZERO
+		vc2Desired *= fltSpeedArray[intIndex]
+		var vc2Vel := vc2VelocityArray[intIndex].lerp(vc2Desired, minf(1.0, fltStep * 3.0))
 
 		# Don't keep walking into the zombie in front: drop the part of our
 		# velocity that points against the separation push. This is what
 		# stops a chasing crowd from compressing into one blob.
-		var pl2 := push.length_squared()
-		if pl2 > 0.0001:
-			var pn := push / sqrt(pl2)
-			var into := v.dot(pn)
-			if into < 0.0:
-				v -= pn * into
+		var fltPushSq := vc2Push.length_squared()
+		if fltPushSq > 0.0001:
+			var vc2PushDir := vc2Push / sqrt(fltPushSq)
+			var fltInto := vc2Vel.dot(vc2PushDir)
+			if fltInto < 0.0:
+				vc2Vel -= vc2PushDir * fltInto
 
 		# The player plows through: zombies in contact get shoved aside.
-		if d2 < 0.81:
-			contact += 1
-			var dist := sqrt(maxf(d2, 0.0001))
-			push -= to_p * ((0.9 - dist) / dist) * 0.8
+		if fltDistSq < 0.81:
+			intContact += 1
+			var fltDist := sqrt(maxf(fltDistSq, 0.0001))
+			vc2Push -= vc2ToPlayer * ((0.9 - fltDist) / fltDist) * 0.8
 
-		var np := p + v * h + push * 0.6
-		if flow.is_blocked(np):
-			var nx := Vector2(np.x, p.y)
-			var ny := Vector2(p.x, np.y)
-			if not flow.is_blocked(nx):
-				np = nx
-			elif not flow.is_blocked(ny):
-				np = ny
+		var vc2NewPos := vc2Pos + vc2Vel * fltStep + vc2Push * 0.8
+		if objFlow.move_blocked(vc2Pos, vc2NewPos):
+			var vc2SlideX := Vector2(vc2NewPos.x, vc2Pos.y)
+			var vc2SlideY := Vector2(vc2Pos.x, vc2NewPos.y)
+			if not objFlow.move_blocked(vc2Pos, vc2SlideX):
+				vc2NewPos = vc2SlideX
+			elif not objFlow.move_blocked(vc2Pos, vc2SlideY):
+				vc2NewPos = vc2SlideY
 			else:
-				np = p
-		np.x = clampf(np.x, -half + 0.5, half - 0.5)
-		np.y = clampf(np.y, -half + 0.5, half - 0.5)
-		pos[i] = np
-		vel[i] = v
-		var spd := v.length()
-		if spd > 0.05:
-			yaw[i] = lerp_angle(yaw[i], atan2(-v.x, -v.y), minf(1.0, h * 6.0))
+				vc2NewPos = vc2Pos
+		vc2NewPos.x = clampf(vc2NewPos.x, -fltHalf + 0.5, fltHalf - 0.5)
+		vc2NewPos.y = clampf(vc2NewPos.y, -fltHalf + 0.5, fltHalf - 0.5)
+		vc2PosArray[intIndex] = vc2NewPos
+		fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], objFlow.height_at(vc2NewPos), minf(1.0, fltStep * 10.0))
+		vc2VelocityArray[intIndex] = vc2Vel
+		var fltSpeed := vc2Vel.length()
+		if fltSpeed > 0.05:
+			fltYawArray[intIndex] = lerp_angle(fltYawArray[intIndex], atan2(-vc2Vel.x, -vc2Vel.y), minf(1.0, fltStep * 6.0))
 		# ~1.7 m per stride; standing zombies don't animate at all
-		phase[i] = fposmod(phase[i] + spd * h * 0.6, 1.0)
+		fltPhaseArray[intIndex] = fposmod(fltPhaseArray[intIndex] + fltSpeed * fltStep * 0.6, 1.0)
 
-	stats.chasing = chasing
-	if player:
-		player.set("crowd_drag", minf(1.0, contact / 6.0))
+	dicStats.chasing = intChasing
+	if nodPlayer:
+		nodPlayer.set("fltCrowdDrag", minf(1.0, intContact / 6.0))
 
 
 # --- tiers & rendering ------------------------------------------------------
 
 func _update_tiers() -> void:
-	var n := count
-	var cam := camera.global_position if camera else Vector3.ZERO
+	var intZombieCount := intCount
+	var vc3Cam := nodCamera.global_position if nodCamera else Vector3.ZERO
 	# small hysteresis bands so zombies on a boundary don't flicker
-	var near_in2 := near_radius * near_radius
-	var near_out2 := (near_radius + 2.0) * (near_radius + 2.0)
-	var mid_in2 := mid_radius * mid_radius
-	var mid_out2 := (mid_radius + 3.0) * (mid_radius + 3.0)
-	var atlas := _atlas_ready
-	_near_keys.resize(0)
-	var mid_n := 0
-	var far_n := 0
+	var fltNearInSq := fltNearRadius * fltNearRadius
+	var fltNearOutSq := (fltNearRadius + 2.0) * (fltNearRadius + 2.0)
+	var fltMidInSq := fltMidRadius * fltMidRadius
+	var fltMidOutSq := (fltMidRadius + 3.0) * (fltMidRadius + 3.0)
+	var bolAtlas := _bolAtlasReady
+	_intNearKeyArray.resize(0)
+	var intMidCount := 0
+	var intFarCount := 0
 
-	for i in n:
-		var p := pos[i]
-		var dx := p.x - cam.x
-		var dz := p.y - cam.z
-		var d2 := dx * dx + dz * dz
-		var t := tier[i]
-		if d2 < (near_out2 if t == TIER_NEAR else near_in2):
-			_near_keys.append((int(d2 * 100.0) << INDEX_BITS) | i)
+	for intIndex in intZombieCount:
+		var vc2Pos := vc2PosArray[intIndex]
+		var fltDx := vc2Pos.x - vc3Cam.x
+		var fltDz := vc2Pos.y - vc3Cam.z
+		var fltDistSq := fltDx * fltDx + fltDz * fltDz
+		var intTier := intTierArray[intIndex]
+		if fltDistSq < (fltNearOutSq if intTier == TIER_NEAR else fltNearInSq):
+			_intNearKeyArray.append((int(fltDistSq * 100.0) << INDEX_BITS) | intIndex)
 			continue
-		var s := scale_v[i]
-		if atlas and d2 < (mid_out2 if t <= TIER_MID else mid_in2):
-			tier[i] = TIER_MID
-			var o := mid_n * STRIDE
-			_mid_buf[o] = s
-			_mid_buf[o + 3] = p.x
-			_mid_buf[o + 5] = s
-			_mid_buf[o + 10] = s
-			_mid_buf[o + 11] = p.y
-			_mid_buf[o + 12] = floorf(phase[i] * ImpostorBaker.FRAMES)
-			_mid_buf[o + 13] = yaw[i]
-			mid_n += 1
+		var fltScale := fltScaleArray[intIndex]
+		if bolAtlas and fltDistSq < (fltMidOutSq if intTier <= TIER_MID else fltMidInSq):
+			intTierArray[intIndex] = TIER_MID
+			var intOffset := intMidCount * STRIDE
+			_fltMidBufferArray[intOffset] = fltScale
+			_fltMidBufferArray[intOffset + 3] = vc2Pos.x
+			_fltMidBufferArray[intOffset + 7] = fltHeightArray[intIndex]
+			_fltMidBufferArray[intOffset + 5] = fltScale
+			_fltMidBufferArray[intOffset + 10] = fltScale
+			_fltMidBufferArray[intOffset + 11] = vc2Pos.y
+			_fltMidBufferArray[intOffset + 12] = floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+			_fltMidBufferArray[intOffset + 13] = fltYawArray[intIndex]
+			_fltMidBufferArray[intOffset + 14] = intVariantArray[intIndex]
+			_fltMidBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
+			intMidCount += 1
 		else:
-			tier[i] = TIER_FAR
-			var o := far_n * STRIDE
-			_far_buf[o] = s
-			_far_buf[o + 3] = p.x
-			_far_buf[o + 5] = s
-			_far_buf[o + 10] = s
-			_far_buf[o + 11] = p.y
-			_far_buf[o + 12] = float(i % 97) / 97.0
-			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
-			far_n += 1
+			intTierArray[intIndex] = TIER_FAR
+			var intOffset := intFarCount * STRIDE
+			_fltFarBufferArray[intOffset] = fltScale
+			_fltFarBufferArray[intOffset + 3] = vc2Pos.x
+			_fltFarBufferArray[intOffset + 7] = fltHeightArray[intIndex]
+			_fltFarBufferArray[intOffset + 5] = fltScale
+			_fltFarBufferArray[intOffset + 10] = fltScale
+			_fltFarBufferArray[intOffset + 11] = vc2Pos.y
+			_fltFarBufferArray[intOffset + 12] = float(intIndex % 97) / 97.0
+			_fltFarBufferArray[intOffset + 13] = float(intIndex % 7) / 7.0 * 0.6
+			_fltFarBufferArray[intOffset + 14] = intVariantArray[intIndex]
+			_fltFarBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
+			intFarCount += 1
 
-	# Closest near_cap candidates get a 3D body; the overflow becomes sprites.
-	_near_keys.sort()
-	var used := mini(_near_keys.size(), near_cap)
-	for k in _near_keys.size():
-		var i := _near_keys[k] & INDEX_MASK
-		var p := pos[i]
-		var s := scale_v[i]
-		if k < used:
-			tier[i] = TIER_NEAR
-			var m := _near_pool[k]
-			m.visible = true
-			m.transform = Transform3D(Basis(Vector3.UP, yaw[i]).scaled(Vector3(s, s, s)), Vector3(p.x, 0.0, p.y))
-			m.set_pose(phase[i])
-		elif atlas:
-			tier[i] = TIER_MID
-			var o := mid_n * STRIDE
-			_mid_buf[o] = s
-			_mid_buf[o + 3] = p.x
-			_mid_buf[o + 5] = s
-			_mid_buf[o + 10] = s
-			_mid_buf[o + 11] = p.y
-			_mid_buf[o + 12] = floorf(phase[i] * ImpostorBaker.FRAMES)
-			_mid_buf[o + 13] = yaw[i]
-			mid_n += 1
+	# Closest intNearCap candidates get a 3D body; the overflow becomes sprites.
+	_intNearKeyArray.sort()
+	var intUsed := mini(_intNearKeyArray.size(), intNearCap)
+	for intRank in intUsed:
+		_intNearStampArray[_intNearKeyArray[intRank] & INDEX_MASK] = _intFrame
+	# free pool slots whose zombie left the 3D range
+	for intSlot in _intSlotAgentArray.size():
+		var intAgent := _intSlotAgentArray[intSlot]
+		if intAgent == -1:
+			continue
+		if intAgent >= intZombieCount or _intNearStampArray[intAgent] != _intFrame:
+			_intSlotAgentArray[intSlot] = -1
+			if intAgent < intZombieCount:
+				_intAgentSlotArray[intAgent] = -1
+			_nodNearPoolArray[intSlot].visible = false
+	var intFreeSlot := 0
+	for intRank in _intNearKeyArray.size():
+		var intIndex := _intNearKeyArray[intRank] & INDEX_MASK
+		var vc2Pos := vc2PosArray[intIndex]
+		var fltScale := fltScaleArray[intIndex]
+		if intRank < intUsed:
+			intTierArray[intIndex] = TIER_NEAR
+			var intSlot := _intAgentSlotArray[intIndex]
+			if intSlot == -1:
+				while _intSlotAgentArray[intFreeSlot] != -1:
+					intFreeSlot += 1
+				intSlot = intFreeSlot
+				_intSlotAgentArray[intSlot] = intIndex
+				_intAgentSlotArray[intIndex] = intSlot
+				if resRoster and intVariantArray[intIndex] < resRoster.appearance_count():
+					_nodNearPoolArray[intSlot].set_appearance(resRoster, intVariantArray[intIndex])
+				_nodNearPoolArray[intSlot].set_tint_seed(fltTintSeedArray[intIndex])
+				_nodNearPoolArray[intSlot].set_body_scale(fltScale)
+				_nodNearPoolArray[intSlot].visible = true
+			var nodZombie := _nodNearPoolArray[intSlot]
+			nodZombie.transform = Transform3D(Basis(Vector3.UP, fltYawArray[intIndex]), Vector3(vc2Pos.x, fltHeightArray[intIndex], vc2Pos.y))
+			nodZombie.set_walk_phase(fltPhaseArray[intIndex])
+		elif bolAtlas:
+			intTierArray[intIndex] = TIER_MID
+			var intOffset := intMidCount * STRIDE
+			_fltMidBufferArray[intOffset] = fltScale
+			_fltMidBufferArray[intOffset + 3] = vc2Pos.x
+			_fltMidBufferArray[intOffset + 7] = fltHeightArray[intIndex]
+			_fltMidBufferArray[intOffset + 5] = fltScale
+			_fltMidBufferArray[intOffset + 10] = fltScale
+			_fltMidBufferArray[intOffset + 11] = vc2Pos.y
+			_fltMidBufferArray[intOffset + 12] = floorf(fltPhaseArray[intIndex] * SpriteBaker.FRAMES)
+			_fltMidBufferArray[intOffset + 13] = fltYawArray[intIndex]
+			_fltMidBufferArray[intOffset + 14] = intVariantArray[intIndex]
+			_fltMidBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
+			intMidCount += 1
 		else:
-			tier[i] = TIER_FAR
-			var o := far_n * STRIDE
-			_far_buf[o] = s
-			_far_buf[o + 3] = p.x
-			_far_buf[o + 5] = s
-			_far_buf[o + 10] = s
-			_far_buf[o + 11] = p.y
-			_far_buf[o + 12] = float(i % 97) / 97.0
-			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
-			far_n += 1
-	for k in range(used, _near_used):
-		_near_pool[k].visible = false
-	_near_used = used
+			intTierArray[intIndex] = TIER_FAR
+			var intOffset := intFarCount * STRIDE
+			_fltFarBufferArray[intOffset] = fltScale
+			_fltFarBufferArray[intOffset + 3] = vc2Pos.x
+			_fltFarBufferArray[intOffset + 7] = fltHeightArray[intIndex]
+			_fltFarBufferArray[intOffset + 5] = fltScale
+			_fltFarBufferArray[intOffset + 10] = fltScale
+			_fltFarBufferArray[intOffset + 11] = vc2Pos.y
+			_fltFarBufferArray[intOffset + 12] = float(intIndex % 97) / 97.0
+			_fltFarBufferArray[intOffset + 13] = float(intIndex % 7) / 7.0 * 0.6
+			_fltFarBufferArray[intOffset + 14] = intVariantArray[intIndex]
+			_fltFarBufferArray[intOffset + 15] = fltTintSeedArray[intIndex]
+			intFarCount += 1
 
-	RenderingServer.multimesh_set_buffer(_mid_mm.get_rid(), _mid_buf)
-	_mid_mm.visible_instance_count = mid_n
-	RenderingServer.multimesh_set_buffer(_far_mm.get_rid(), _far_buf)
-	_far_mm.visible_instance_count = far_n
-	stats.near = used
-	stats.mid = mid_n
-	stats.far = far_n
+	RenderingServer.multimesh_set_buffer(_resMidMultiMesh.get_rid(), _fltMidBufferArray)
+	_resMidMultiMesh.visible_instance_count = intMidCount
+	RenderingServer.multimesh_set_buffer(_resFarMultiMesh.get_rid(), _fltFarBufferArray)
+	_resFarMultiMesh.visible_instance_count = intFarCount
+	dicStats.near = intUsed
+	dicStats.mid = intMidCount
+	dicStats.far = intFarCount
 
 
-func _on_baked(tex: Texture2D) -> void:
-	if tex == null:
-		stats.atlas = "unavailable (only 3D zombies are drawn)"
+func _on_baked(resResult: SpriteBake) -> void:
+	var resAlbedo := resResult.albedo_texture() if resResult else null
+	var resNormal := resResult.normal_texture() if resResult else null
+	if resAlbedo == null or resNormal == null:
+		dicStats.atlas = "unavailable (only 3D zombies are drawn)"
 		return
-	_billboard_mat.set_shader_parameter("atlas", tex)
-	_far_mat.set_shader_parameter("atlas", tex)
-	_filler_mat.set_shader_parameter("atlas", tex)
-	_far_inst.visible = true
-	_filler_inst.visible = true
-	_atlas_ready = true
-	stats.atlas = "ready"
+	for resMaterial in [_resBillboardMaterial, _resFarMaterial, _resFillerMaterial]:
+		resMaterial.set_shader_parameter("albedo_atlas", resAlbedo)
+		resMaterial.set_shader_parameter("normal_atlas", resNormal)
+	_nodFarInstance.visible = true
+	_nodFillerInstance.visible = true
+	_bolAtlasReady = true
+	dicStats.atlas = "ready"
 
 
 func _build_render() -> void:
-	_debug_overlay = StandardMaterial3D.new()
-	_debug_overlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_debug_overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_debug_overlay.albedo_color = Color(1.0, 0.15, 0.1, 0.6)
+	_resDebugOverlay = StandardMaterial3D.new()
+	_resDebugOverlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_resDebugOverlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_resDebugOverlay.albedo_color = Color(1.0, 0.15, 0.1, 0.6)
 
-	for i in MAX_NEAR:
-		var m := ZombieModel.new()
-		m.visible = false
-		add_child(m)
-		_near_pool.append(m)
+	_intSlotAgentArray.resize(MAX_NEAR)
+	_intSlotAgentArray.fill(-1)
+	for intIndex in MAX_NEAR:
+		var nodZombie := ZOMBIE_SCENE.instantiate() as Zombie
+		nodZombie.visible = false
+		add_child(nodZombie)
+		_nodNearPoolArray.append(nodZombie)
 
-	var quad := QuadMesh.new()
-	quad.size = Vector2(ImpostorBaker.WORLD_SIZE, ImpostorBaker.WORLD_SIZE)
-	quad.center_offset = Vector3(0, ImpostorBaker.WORLD_SIZE * 0.5, 0)
-	_billboard_mat = ShaderMaterial.new()
-	_billboard_mat.shader = load("res://shaders/zombie_billboard.gdshader")
-	_billboard_mat.set_shader_parameter("frames", float(ImpostorBaker.FRAMES))
-	_billboard_mat.set_shader_parameter("directions", float(ImpostorBaker.DIRECTIONS))
-	_mid_mm = _make_multimesh(quad, MAX_ZOMBIES)
-	_make_instance(_mid_mm, _billboard_mat)
-	_mid_buf.resize(MAX_ZOMBIES * STRIDE)
+	var resQuad := QuadMesh.new()
+	resQuad.size = Vector2(SpriteBaker.WORLD_W, SpriteBaker.WORLD_H)
+	resQuad.center_offset = Vector3(0, SpriteBaker.WORLD_H * 0.5, 0)
+	_resBillboardMaterial = ShaderMaterial.new()
+	_resBillboardMaterial.shader = load("res://shaders/zombie_billboard.gdshader")
+	_resBillboardMaterial.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
+	_resBillboardMaterial.set_shader_parameter("cols", float(SpriteBaker.COLS))
+	_resBillboardMaterial.set_shader_parameter("rows", float(SpriteBaker.ROWS))
+	_copy_tint_params(_resBillboardMaterial)
+	_resMidMultiMesh = _make_multimesh(resQuad, MAX_ZOMBIES)
+	_make_instance(_resMidMultiMesh, _resBillboardMaterial)
+	_fltMidBufferArray.resize(MAX_ZOMBIES * STRIDE)
 
-	var tri := _make_triangle_mesh()
-	_far_mat = ShaderMaterial.new()
-	_far_mat.shader = load("res://shaders/zombie_far.gdshader")
-	_far_mat.set_shader_parameter("frames", float(ImpostorBaker.FRAMES))
-	_far_mat.set_shader_parameter("atlas_rows", float(ImpostorBaker.ROWS))
-	_far_mat.set_shader_parameter("pose_row", float(ImpostorBaker.FAR_POSE_ROW))
-	_far_mat.set_shader_parameter("pose_count", float(ImpostorBaker.FAR_POSES))
-	_far_mat.set_shader_parameter("sprite_size", ImpostorBaker.WORLD_SIZE)
-	_far_mat.set_shader_parameter("grow_start", mid_radius)
-	_far_mm = _make_multimesh(tri, MAX_ZOMBIES)
-	_far_inst = _make_instance(_far_mm, _far_mat)
-	_far_buf.resize(MAX_ZOMBIES * STRIDE)
+	var resTriangle := _make_triangle_mesh()
+	_resFarMaterial = ShaderMaterial.new()
+	_resFarMaterial.shader = load("res://shaders/zombie_far.gdshader")
+	_resFarMaterial.set_shader_parameter("cols", float(SpriteBaker.COLS))
+	_resFarMaterial.set_shader_parameter("rows", float(SpriteBaker.ROWS))
+	_resFarMaterial.set_shader_parameter("pose_col", float(SpriteBaker.FAR_POSE_CELL.x))
+	_resFarMaterial.set_shader_parameter("pose_row", float(SpriteBaker.FAR_POSE_CELL.y))
+	_resFarMaterial.set_shader_parameter("pose_count", float(SpriteBaker.FAR_POSES))
+	_resFarMaterial.set_shader_parameter("sprite_width", SpriteBaker.WORLD_W)
+	_resFarMaterial.set_shader_parameter("sprite_height", SpriteBaker.WORLD_H)
+	_copy_tint_params(_resFarMaterial)
+	_resFarMaterial.set_shader_parameter("grow_start", fltMidRadius)
+	_resFarMultiMesh = _make_multimesh(resTriangle, MAX_ZOMBIES)
+	_nodFarInstance = _make_instance(_resFarMultiMesh, _resFarMaterial)
+	_fltFarBufferArray.resize(MAX_ZOMBIES * STRIDE)
 
-	_filler_mat = _far_mat.duplicate() as ShaderMaterial
-	_filler_mat.set_shader_parameter("drift", true)
-	_filler_mat.set_shader_parameter("debug_color", Color(0.6, 0.3, 1.0))
-	var filler_mm := _make_multimesh(tri, FILLER_COUNT)
-	_filler_inst = _make_instance(filler_mm, _filler_mat)
-	_fill_filler(filler_mm)
+	_resFillerMaterial = _resFarMaterial.duplicate() as ShaderMaterial
+	_resFillerMaterial.set_shader_parameter("drift", true)
+	_resFillerMaterial.set_shader_parameter("debug_color", Color(0.6, 0.3, 1.0))
+	var resFillerMultiMesh := _make_multimesh(resTriangle, FILLER_COUNT)
+	_nodFillerInstance = _make_instance(resFillerMultiMesh, _resFillerMaterial)
+	_fill_filler(resFillerMultiMesh)
 	# The far tiers show images from the baked atlas, so they appear once
 	# the bake finishes (a second or two after start).
-	_far_inst.visible = false
-	_filler_inst.visible = false
+	_nodFarInstance.visible = false
+	_nodFillerInstance.visible = false
 
 
-func _make_multimesh(mesh: Mesh, n: int) -> MultiMesh:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_custom_data = true
-	mm.mesh = mesh
-	mm.instance_count = n
-	mm.visible_instance_count = 0
+## The sprites use the tint groups the importer found for the body
+## material, so their colours match the 3D zombies.
+func _copy_tint_params(resMaterial: ShaderMaterial) -> void:
+	var resBody := resRoster.resMaterial if resRoster else null
+	if not resBody is ShaderMaterial:
+		return
+	for strParam in ["tint_ids", "tint_group_count", "tint_base", "tint_colors", "tint_color_count", "tint_variation"]:
+		var objValue = resBody.get_shader_parameter(strParam)
+		if objValue != null:
+			resMaterial.set_shader_parameter(strParam, objValue)
+
+
+func _make_multimesh(resMesh: Mesh, intInstances: int) -> MultiMesh:
+	var resMultiMesh := MultiMesh.new()
+	resMultiMesh.transform_format = MultiMesh.TRANSFORM_3D
+	resMultiMesh.use_custom_data = true
+	resMultiMesh.mesh = resMesh
+	resMultiMesh.instance_count = intInstances
+	resMultiMesh.visible_instance_count = 0
 	# Fixed bounds: skips recomputing them on every buffer upload, and the
 	# vertex shaders move geometry anyway.
-	var big := arena_half * 4.0
-	mm.custom_aabb = AABB(Vector3(-big, -5.0, -big), Vector3(big * 2.0, 20.0, big * 2.0))
-	return mm
+	var fltBig := fltArenaHalf * 4.0
+	resMultiMesh.custom_aabb = AABB(Vector3(-fltBig, -5.0, -fltBig), Vector3(fltBig * 2.0, 20.0, fltBig * 2.0))
+	return resMultiMesh
 
 
-func _make_instance(mm: MultiMesh, mat: Material) -> MultiMeshInstance3D:
-	var mi := MultiMeshInstance3D.new()
-	mi.multimesh = mm
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	return mi
+func _make_instance(resMultiMesh: MultiMesh, resMaterial: Material) -> MultiMeshInstance3D:
+	var nodInstance := MultiMeshInstance3D.new()
+	nodInstance.multimesh = resMultiMesh
+	nodInstance.material_override = resMaterial
+	nodInstance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(nodInstance)
+	return nodInstance
 
 
-## One triangle big enough to hold a whole sprite cell: at half its height it
-## is exactly one cell wide, so the zombie image fits in the bottom half.
+## One triangle big enough to hold a whole sprite cell: it is twice the
+## cell's height, and at half its height still a little wider than the cell,
+## so the zombie image fits in the bottom half.
 func _make_triangle_mesh() -> ArrayMesh:
-	var w := ImpostorBaker.WORLD_SIZE
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
-		Vector3(-w, 0.0, 0.0), Vector3(w, 0.0, 0.0), Vector3(0.0, 2.0 * w, 0.0)])
-	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return m
+	var fltHalfWidth := SpriteBaker.WORLD_W * 1.05
+	var objSurfaceArray := []
+	objSurfaceArray.resize(Mesh.ARRAY_MAX)
+	objSurfaceArray[Mesh.ARRAY_VERTEX] = PackedVector3Array([
+		Vector3(-fltHalfWidth, 0.0, 0.0), Vector3(fltHalfWidth, 0.0, 0.0), Vector3(0.0, 2.0 * SpriteBaker.WORLD_H, 0.0)])
+	objSurfaceArray[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
+	var resMesh := ArrayMesh.new()
+	resMesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, objSurfaceArray)
+	return resMesh
 
 
 ## Decorative crowd beyond the arena, in clumps. Written once, never simulated.
-func _fill_filler(mm: MultiMesh) -> void:
-	var buf := PackedFloat32Array()
-	buf.resize(FILLER_COUNT * STRIDE)
-	var inner := arena_half * 1.5
-	var outer := arena_half * 3.2
-	var clumps := 60
-	var placed := 0
-	while placed < FILLER_COUNT:
-		var a := _rng.randf() * TAU
-		var r := sqrt(_rng.randf_range(inner * inner, outer * outer))
-		var centre := Vector2(cos(a), sin(a)) * r
-		var members := mini(FILLER_COUNT / clumps + _rng.randi_range(-20, 20), FILLER_COUNT - placed)
-		for m in members:
-			var p := centre + Vector2(_rng.randfn(0.0, 7.0), _rng.randfn(0.0, 7.0))
-			if p.length() < inner:
-				p = p.normalized() * inner
-			var s := _rng.randf_range(0.85, 1.15)
-			var o := placed * STRIDE
-			buf[o] = s
-			buf[o + 3] = p.x
-			buf[o + 5] = s
-			buf[o + 10] = s
-			buf[o + 11] = p.y
-			buf[o + 12] = _rng.randf()
-			buf[o + 13] = _rng.randf() * 0.6
-			placed += 1
-	RenderingServer.multimesh_set_buffer(mm.get_rid(), buf)
-	mm.visible_instance_count = -1
+func _fill_filler(resMultiMesh: MultiMesh) -> void:
+	var fltBufferArray := PackedFloat32Array()
+	fltBufferArray.resize(FILLER_COUNT * STRIDE)
+	var fltInner := fltArenaHalf * 1.5
+	var fltOuter := fltArenaHalf * 3.2
+	var intClumps := 60
+	var intPlaced := 0
+	while intPlaced < FILLER_COUNT:
+		var fltAngle := _objRng.randf() * TAU
+		var fltRadius := sqrt(_objRng.randf_range(fltInner * fltInner, fltOuter * fltOuter))
+		var vc2Centre := Vector2(cos(fltAngle), sin(fltAngle)) * fltRadius
+		var intMembers := mini(FILLER_COUNT / intClumps + _objRng.randi_range(-20, 20), FILLER_COUNT - intPlaced)
+		for intMember in intMembers:
+			var vc2Pos := vc2Centre + Vector2(_objRng.randfn(0.0, 7.0), _objRng.randfn(0.0, 7.0))
+			if vc2Pos.length() < fltInner:
+				vc2Pos = vc2Pos.normalized() * fltInner
+			var fltScale := _objRng.randf_range(0.85, 1.15)
+			var intOffset := intPlaced * STRIDE
+			fltBufferArray[intOffset] = fltScale
+			fltBufferArray[intOffset + 3] = vc2Pos.x
+			fltBufferArray[intOffset + 5] = fltScale
+			fltBufferArray[intOffset + 10] = fltScale
+			fltBufferArray[intOffset + 11] = vc2Pos.y
+			fltBufferArray[intOffset + 12] = _objRng.randf()
+			fltBufferArray[intOffset + 13] = _objRng.randf() * 0.6
+			fltBufferArray[intOffset + 14] = resRoster.pick(_objRng) if resRoster else 0
+			fltBufferArray[intOffset + 15] = _objRng.randf()
+			intPlaced += 1
+	RenderingServer.multimesh_set_buffer(resMultiMesh.get_rid(), fltBufferArray)
+	resMultiMesh.visible_instance_count = -1

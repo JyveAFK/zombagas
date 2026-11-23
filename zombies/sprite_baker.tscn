@@ -1,0 +1,33 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://zombies/sprite_baker.gd" id="1_3ajel"]
+[ext_resource type="PackedScene" path="res://zombies/zombie.tscn" id="2_recfa"]
+[ext_resource type="Script" path="res://zombies/zombie.gd" id="3_k7ywu"]
+
+[sub_resource type="Environment" id="Environment_t3tl3"]
+
+[node name="SpriteBaker" type="Node" unique_id=2012148461]
+script = ExtResource("1_3ajel")
+
+[node name="SubViewport" type="SubViewport" parent="." unique_id=868689907]
+own_world_3d = true
+transparent_bg = true
+msaa_3d = 2
+size = Vector2i(64, 96)
+render_target_update_mode = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="SubViewport" unique_id=1956235947]
+environment = SubResource("Environment_t3tl3")
+
+[node name="Camera3D" type="Camera3D" parent="SubViewport" unique_id=567196714]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 5)
+projection = 1
+current = true
+size = 2.0
+near = 0.1
+far = 20.0
+
+[node name="Zombie" type="CharacterBody3D" parent="SubViewport" unique_id=1686638208 instance=ExtResource("2_recfa")]
+collision_layer = 2
+collision_mask = 0
+script = ExtResource("3_k7ywu")

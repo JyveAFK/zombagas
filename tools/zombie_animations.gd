@@ -1,0 +1,185 @@
+class_name ZombieAnimations
+extends RefCounted
+## Builds the zombie AnimationLibrary (walk, idle, reach) for the shared rig.
+##
+## Poses are written as rotations in model space ("swing the left thigh
+## forward 0.45 rad", "point the arms forward"), applied on top of the
+## rig's rest pose (a T-pose) and converted to each bone's local rotation.
+## That keeps them readable and independent of how each bone's axes happen
+## to be oriented in the source file.
+##
+## Model space here is the model's own: it faces +Z, its left is +X, Y is up.
+## Rotation signs, for reference:
+##   about X, positive tips +Y toward +Z (lean or nod forward) and swings a
+##     hanging limb backward; negative swings a hanging limb forward
+##   about Y, -PI/2 turns the left arm (+X) to point forward (+Z), +PI/2 the right
+##   about Z, positive rolls +Y toward -X (tilt toward the model's right)
+
+const SAMPLES := 16
+
+const WALK_LENGTH := 1.4
+const IDLE_LENGTH := 2.4
+const REACH_LENGTH := 1.0
+
+
+static func build(nodSkeleton: Skeleton3D, strSkeletonPath: String) -> AnimationLibrary:
+	var resLibrary := AnimationLibrary.new()
+	resLibrary.add_animation(&"walk", _make(nodSkeleton, strSkeletonPath, WALK_LENGTH, _walk_pose))
+	resLibrary.add_animation(&"idle", _make(nodSkeleton, strSkeletonPath, IDLE_LENGTH, _idle_pose))
+	resLibrary.add_animation(&"reach", _make(nodSkeleton, strSkeletonPath, REACH_LENGTH, _reach_pose))
+	return resLibrary
+
+
+# --- poses: t is 0..1 over one loop; return { bone: delta Basis, "@hips_drop": float } ---
+
+static func _walk_pose(fltT: float) -> Dictionary:
+	var fltSin := sin(fltT * TAU)
+	var fltCos := cos(fltT * TAU)
+	return {
+		"Pelvis": _rot(0.0, fltSin * 0.12, 0.0),
+		"@hips_drop": absf(fltCos) * 0.035,
+		"Thigh_L": _rot(-0.45 * fltSin - 0.05, 0.0, 0.0),
+		"Thigh_R": _rot(0.45 * fltSin - 0.05, 0.0, 0.0),
+		"calf_l": _rot(0.12 + 0.45 * maxf(0.0, fltSin), 0.0, 0.0),
+		"calf_r": _rot(0.12 + 0.45 * maxf(0.0, -fltSin), 0.0, 0.0),
+		"spine_01": _rot(0.18, 0.0, fltSin * 0.05),
+		"spine_02": _rot(0.1, 0.0, 0.0),
+		"head": _rot(0.15, 0.0, 0.28 + fltCos * 0.05),
+		"UpperArm_L": _arm_forward(true, 0.12 + fltSin * 0.12),
+		"UpperArm_R": _arm_forward(false, 0.05 - fltSin * 0.12),
+		"lowerarm_l": _rot(0.2, 0.0, 0.0),
+		"lowerarm_r": _rot(0.15, 0.0, 0.0),
+		"Hand_L": _rot(0.45, 0.0, 0.0),
+		"Hand_R": _rot(0.45, 0.0, 0.0),
+	}
+
+
+static func _idle_pose(fltT: float) -> Dictionary:
+	var fltSin := sin(fltT * TAU)
+	var fltCos := cos(fltT * TAU)
+	return {
+		"Pelvis": _rot(0.0, fltSin * 0.05, 0.0),
+		"@hips_drop": 0.03,
+		"Thigh_L": _rot(-0.08, 0.0, 0.05),
+		"Thigh_R": _rot(0.06, 0.0, -0.05),
+		"calf_l": _rot(0.15, 0.0, 0.0),
+		"calf_r": _rot(0.15, 0.0, 0.0),
+		"spine_01": _rot(0.22 + fltCos * 0.03, 0.0, fltSin * 0.06),
+		"spine_02": _rot(0.08, 0.0, 0.0),
+		"head": _rot(0.25, 0.0, 0.3 + fltSin * 0.08),
+		"UpperArm_L": _arm_forward(true, 0.6 + fltSin * 0.05),
+		"UpperArm_R": _arm_forward(false, 0.7 - fltSin * 0.05),
+		"lowerarm_l": _rot(0.25, 0.0, 0.0),
+		"lowerarm_r": _rot(0.25, 0.0, 0.0),
+		"Hand_L": _rot(0.5, 0.0, 0.0),
+		"Hand_R": _rot(0.5, 0.0, 0.0),
+	}
+
+
+## Lunging with arms raised and grabbing. Also the source of the far poses.
+static func _reach_pose(fltT: float) -> Dictionary:
+	var fltSin := sin(fltT * TAU)
+	var fltCos := cos(fltT * TAU)
+	return {
+		"Pelvis": _rot(0.0, fltSin * 0.1, 0.0),
+		"@hips_drop": 0.05,
+		"Thigh_L": _rot(-0.4, 0.0, 0.0),
+		"Thigh_R": _rot(0.25, 0.0, 0.0),
+		"calf_l": _rot(0.3, 0.0, 0.0),
+		"calf_r": _rot(0.35, 0.0, 0.0),
+		"spine_01": _rot(0.3, 0.0, fltSin * 0.06),
+		"spine_02": _rot(0.12, 0.0, 0.0),
+		"head": _rot(-0.05, 0.0, 0.2 * fltCos),
+		"UpperArm_L": _arm_forward(true, -0.3 + fltSin * 0.15),
+		"UpperArm_R": _arm_forward(false, -0.2 - fltSin * 0.15),
+		"lowerarm_l": _rot(0.1, 0.0, 0.0),
+		"lowerarm_r": _rot(0.1, 0.0, 0.0),
+		"Hand_L": _rot(0.3 + 0.2 * fltCos, 0.0, 0.0),
+		"Hand_R": _rot(0.3 - 0.2 * fltCos, 0.0, 0.0),
+	}
+
+
+## Turn a T-pose arm to point forward, then tip it down by `drop` radians
+## (negative raises it).
+static func _arm_forward(bolLeft: bool, fltDrop: float) -> Basis:
+	var trnTurn := Basis(Vector3.UP, -PI * 0.5 if bolLeft else PI * 0.5)
+	return Basis(Vector3.RIGHT, fltDrop) * trnTurn
+
+
+static func _rot(fltX: float, fltY: float, fltZ: float) -> Basis:
+	return Basis(Vector3.RIGHT, fltX) * Basis(Vector3.UP, fltY) * Basis(Vector3.BACK, fltZ)
+
+
+# --- conversion -----------------------------------------------------------------
+
+static func _make(nodSkeleton: Skeleton3D, strSkeletonPath: String, fltLength: float, objPoseFn: Callable) -> Animation:
+	var resAnimation := Animation.new()
+	resAnimation.length = fltLength
+	resAnimation.loop_mode = Animation.LOOP_LINEAR
+	var dicSample0: Dictionary = objPoseFn.call(0.0)
+	var dicTracks := {}
+	for strBoneName in dicSample0.keys():
+		if String(strBoneName).begins_with("@"):
+			continue
+		var intBone := nodSkeleton.find_bone(strBoneName)
+		if intBone == -1:
+			push_warning("ZombieAnimations: rig has no bone named %s" % strBoneName)
+			continue
+		var intTrack := resAnimation.add_track(Animation.TYPE_ROTATION_3D)
+		resAnimation.track_set_path(intTrack, "%s:%s" % [strSkeletonPath, strBoneName])
+		dicTracks[intBone] = intTrack
+	var intRootBone := nodSkeleton.find_bone("Pelvis")
+	var intPosTrack := -1
+	if intRootBone != -1:
+		intPosTrack = resAnimation.add_track(Animation.TYPE_POSITION_3D)
+		resAnimation.track_set_path(intPosTrack, "%s:%s" % [strSkeletonPath, "Pelvis"])
+
+	for intSample in SAMPLES + 1:
+		var fltT := float(intSample) / SAMPLES
+		var dicPose: Dictionary = objPoseFn.call(fmod(fltT, 1.0))
+		var dicLocal := _local_rotations(nodSkeleton, dicPose)
+		for intBone in dicTracks:
+			resAnimation.rotation_track_insert_key(dicTracks[intBone], fltT * fltLength, dicLocal[intBone])
+		if intPosTrack != -1:
+			var vc3Rest := nodSkeleton.get_bone_rest(intRootBone).origin
+			resAnimation.position_track_insert_key(intPosTrack, fltT * fltLength, vc3Rest - Vector3(0, dicPose.get("@hips_drop", 0.0), 0))
+	return resAnimation
+
+
+## Apply each bone's model-space delta after its parent has been posed,
+## and return the resulting local rotation of every bone.
+## For bone b with parent p:  P_b = D_b * P_p * (R_p^-1 * R_b)
+## where R are rest global bases, P posed global bases, D the delta.
+static func _local_rotations(nodSkeleton: Skeleton3D, dicPose: Dictionary) -> Dictionary:
+	var intBoneCount := nodSkeleton.get_bone_count()
+	var trnRestGlobalArray := []
+	var trnPosedGlobalArray := []
+	trnRestGlobalArray.resize(intBoneCount)
+	trnPosedGlobalArray.resize(intBoneCount)
+	var dicOut := {}
+	for intBone in _parents_first(nodSkeleton):
+		var intParent := nodSkeleton.get_bone_parent(intBone)
+		var trnRestLocal: Basis = nodSkeleton.get_bone_rest(intBone).basis
+		var trnRestGlobal: Basis = trnRestLocal if intParent == -1 else (trnRestGlobalArray[intParent] as Basis) * trnRestLocal
+		trnRestGlobalArray[intBone] = trnRestGlobal
+		var trnDelta: Basis = dicPose.get(nodSkeleton.get_bone_name(intBone), Basis.IDENTITY)
+		var trnParentPosed: Basis = Basis.IDENTITY if intParent == -1 else trnPosedGlobalArray[intParent]
+		var trnParentRest: Basis = Basis.IDENTITY if intParent == -1 else trnRestGlobalArray[intParent]
+		var trnPosedGlobal: Basis = trnDelta * trnParentPosed * (trnParentRest.inverse() * trnRestGlobal)
+		trnPosedGlobalArray[intBone] = trnPosedGlobal
+		dicOut[intBone] = (trnParentPosed.inverse() * trnPosedGlobal).orthonormalized().get_rotation_quaternion()
+	return dicOut
+
+
+static func _parents_first(nodSkeleton: Skeleton3D) -> PackedInt32Array:
+	var intOrderArray := PackedInt32Array()
+	var intPendingArray := []
+	for intBone in nodSkeleton.get_bone_count():
+		if nodSkeleton.get_bone_parent(intBone) == -1:
+			intPendingArray.append(intBone)
+	while not intPendingArray.is_empty():
+		var intBone: int = intPendingArray.pop_front()
+		intOrderArray.append(intBone)
+		for intChild in nodSkeleton.get_bone_children(intBone):
+			intPendingArray.append(intChild)
+	return intOrderArray

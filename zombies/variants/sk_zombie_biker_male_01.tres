@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="ZombieVariant" format=3]
+
+[ext_resource type="ArrayMesh" path="res://zombies/variants/sk_zombie_biker_male_01_mesh.res" id="2_pvd74"]
+[ext_resource type="Script" path="res://zombies/zombie_variant.gd" id="3_53i23"]
+[ext_resource type="Skin" path="res://zombies/variants/sk_zombie_biker_male_01_skin.res" id="4_rww31"]
+
+[resource]
+script = ExtResource("3_53i23")
+strDisplayName = "sk_zombie_biker_male_01"
+resMesh = ExtResource("2_pvd74")
+resSkin = ExtResource("4_rww31")
