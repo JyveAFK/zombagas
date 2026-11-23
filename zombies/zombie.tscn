@@ -415,6 +415,7 @@ bones/55/rotation = Quaternion(1.110223e-16, 0, 0, 1)
 bones/55/scale = Vector3(1, 1, 1)
 
 [node name="Body" type="MeshInstance3D" parent="Model/GeneralSkeleton" unique_id=1575287565]
+cast_shadow = 0
 skeleton = NodePath("..")
 
 [node name="AnimationPlayer" type="AnimationPlayer" parent="." unique_id=99460877]

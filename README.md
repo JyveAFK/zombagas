@@ -82,12 +82,16 @@ Zombies are plain data in packed arrays (`scripts/horde.gd`), not nodes. Each zo
 
 | Tier | Distance | How it's drawn |
 | --- | --- | --- |
-| Near | under 9 m, closest 32 only | Full 3D `zombie.tscn` from a fixed pool, animation seeked to the zombie's walk phase, casts shadows |
+| Near | under 9 m, closest 32 only | Full 3D `zombie.tscn` from a fixed pool, animation seeked to the zombie's walk phase |
 | Mid | 9 to 55 m | Billboards from a flipbook atlas (8 view angles × 8 walk frames), one MultiMesh, one draw call |
 | Far | beyond 55 m | One triangle each, carrying a posed zombie image (facing you, arms reaching) from the atlas. The triangle's tip drifts gently so they look idle but restless, and they grow slightly with distance so they still read in the fog. One MultiMesh |
 | Filler | outside the arena | 3,000 far triangles that are never simulated; they shuffle inward in the shader and loop |
 
-All tiers share the zombie's position, heading and walk phase, so a zombie keeps its stride when it changes tier. Small hysteresis bands stop zombies flickering at the boundaries.
+All tiers share the zombie's position, heading and walk phase, so a zombie keeps its stride when it changes tier. A small hysteresis band stops zombies swapping back and forth at the 3D boundary.
+
+**Tier changes fade.** There is no alpha blending: while a zombie changes tier it is drawn by both tiers, and a fine fixed screen pattern decides which of the two draws each pixel, moving from one to the other (`shaders/zombie_dither.gdshaderinc`). Depth stays correct and nothing needs sorting. A zombie entering or leaving the 3D range cross-fades between body and billboard over 0.25 s (`NEAR_FADE_TIME`); its pool slot stays in use until the fade-out ends. Between 55 and 59 m (`MID_FADE_BAND`) zombies fade from billboard to far triangle with distance.
+
+**Blob shadows.** Zombies cast no real shadows. Every simulated zombie, in every tier, has a soft dark disc under it instead, all in one MultiMesh (`shaders/zombie_blob.gdshader`), so near and far zombies look the same. The script only writes each disc's x and z; the shader looks up the ground height and slope there in a texture of the flow field's ground grid, so the disc lies flat on ramps and on each stair. Size is `BLOB_SIZE`; darkness and softness are uniforms on the shader. The filler crowd beyond the arena has none, since it's too far away for a disc to show.
 
 The sprites come from the saved bake described under [Zombie models and textures](#zombie-models-and-textures), one texture-array layer per look, so each sprite matches the 3D zombie it replaces.
 
@@ -104,11 +108,11 @@ Measured with the headless benchmark (`godot --headless --path . -s res://tests/
 | 2,400, circling | 5.9 ms | 1.6 ms | 7.5 ms |
 | 2,000, all chasing a standing player | 7.9 ms | 1.2 ms | 9.1 ms |
 
-Before the behaviour tiers, the all-chasing case cost about 19 ms of simulation. The machine is shared, so numbers move by about 20% between runs.
+Blob shadows and the tier cross-fades add about 0.1 to 0.5 ms to the tier pass (2,400 zombies: 1.6 ms to 2.2 ms). Before the behaviour tiers, the all-chasing case cost about 19 ms of simulation. The machine is shared, so numbers move by about 20% between runs.
 
 The flow field rebuild takes about 130 ms on a background thread and doesn't block frames.
 
-GPU cost hasn't been measured on real hardware yet; the screenshots come from a software renderer. The near tier is the expensive part on the GPU: 32 skinned zombies plus their shadows. Use `[` and `]` in game to try a different cap.
+GPU cost hasn't been measured on real hardware yet; the screenshots come from a software renderer. The near tier is the expensive part on the GPU: 32 skinned zombies (no longer casting shadows). Use `[` and `]` in game to try a different cap.
 
 If the simulation becomes the bottleneck past a couple of thousand zombies, the loop in `Horde._simulate` is the part to port to C# or a GDExtension; the data layout already suits that.
 
@@ -138,6 +142,8 @@ tools/zombie_animations.gd  generates walk, idle and reach
 shaders/zombie_body.gdshader       3D zombies
 shaders/zombie_billboard.gdshader  mid sprites
 shaders/zombie_far.gdshader        far triangles and filler
+shaders/zombie_blob.gdshader       blob shadows
+shaders/zombie_dither.gdshaderinc  dithered cross-fade between tiers
 shaders/zombie_bake.gdshader       used by the sprite baker
 shaders/zombie_tint.gdshaderinc    clothing tint shared by all of them
 tests/bench_horde.gd        headless simulation benchmark

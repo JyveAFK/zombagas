@@ -55,6 +55,12 @@ func set_tint_seed(fltSeed: float) -> void:
 	nodBody.set_instance_shader_parameter("tint_seed", fltSeed)
 
 
+## How much of the body shows, 0..1, while it cross-fades with its
+## billboard (see shaders/zombie_dither.gdshaderinc). 1 = solid.
+func set_fade(fltFade: float) -> void:
+	nodBody.set_instance_shader_parameter("fade", fltFade)
+
+
 ## Size variation is applied to the model only; physics bodies shouldn't be scaled.
 func set_body_scale(fltScale: float) -> void:
 	nodModel.scale = Vector3(fltScale, fltScale, fltScale)

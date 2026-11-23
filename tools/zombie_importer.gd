@@ -154,6 +154,8 @@ static func build_base_scene() -> String:
 
 	var nodBody := MeshInstance3D.new()
 	nodBody.name = "Body"
+	# zombies get blob shadows from the horde instead (see shaders/zombie_blob.gdshader)
+	nodBody.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if resRoster and not resRoster.resVariantArray.is_empty():
 		nodBody.mesh = resRoster.resVariantArray[0].resMesh
 		nodBody.skin = resRoster.resVariantArray[0].resSkin
