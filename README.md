@@ -74,7 +74,7 @@ The readout at the top left shows FPS, how many zombies are in each tier, and ho
 
 Zombies are plain data in packed arrays (`scripts/horde.gd`), not nodes. Each zombie has a position, velocity, heading, speed and walk phase.
 
-**Movement.** A flow field (`scripts/flow_field.gd`) stores, for every 1 m cell of the arena, the direction toward the player around obstacles. It is rebuilt on a background thread when the player moves into a new cell, so a zombie only reads the cell under its feet and the cost doesn't grow with crowd size. Zombies push apart from neighbours with a spatial hash. The work is tiered by distance from the player: within 12 m zombies update every frame, check up to 8 neighbours and queue behind the zombie in front; mid-range zombies update every other frame with a lighter check; far zombies just follow the field, a quarter of them each frame. That keeps about 1 m of personal space near the player without the whole horde paying for it. Chasing zombies stop 1.3 m from the player instead of piling in. They also stop walking into the zombie in front of them, and get shoved aside when the player pushes through, which also slows the player down. Zombies more than 35 m from the player mill around slowly, and some just stand, until you come close. Zombies beyond 55 m only update every fourth frame.
+**Movement.** A flow field (`scripts/flow_field.gd`) stores, for every 1 m cell of the arena, the direction toward the player around obstacles. It is rebuilt on a background thread when the player moves into a new cell, so a zombie only reads the cell under its feet and the cost doesn't grow with crowd size. Zombies push apart from neighbours with a spatial hash. The work is tiered by distance from the player: within 12 m zombies update every frame, check up to 8 neighbours and queue behind the zombie in front; mid-range zombies decide every other frame with a lighter check; far zombies just follow the field, a quarter of them deciding each frame. In between decisions every zombie keeps walking with its last velocity, so all of them move smoothly every frame. That keeps about 1 m of personal space near the player without the whole horde paying for it. Chasing zombies stop 1.3 m from the player instead of piling in. They also stop walking into the zombie in front of them, and get shoved aside when the player pushes through, which also slows the player down. Zombies more than 35 m from the player mill around slowly, and some just stand, until you come close. Chasing zombies within 6 m turn to face the player even when they're stuck in the crowd.
 
 **Three render tiers by distance from the camera.**
 
@@ -99,10 +99,10 @@ Measured with the headless benchmark (`godot --headless --path . -s res://tests/
 
 | Scenario | Simulation | Tier pass | Total |
 | --- | --- | --- | --- |
-| 600, circling | 1.5 ms | 0.7 ms | 2.1 ms |
-| 1,200, circling | 2.7 ms | 1.1 ms | 3.8 ms |
-| 2,400, circling | 5.0 ms | 1.7 ms | 6.7 ms |
-| 2,000, all chasing a standing player | 7.7 ms | 1.3 ms | 9.0 ms |
+| 600, circling | 1.6 ms | 0.6 ms | 2.2 ms |
+| 1,200, circling | 2.9 ms | 0.9 ms | 3.8 ms |
+| 2,400, circling | 5.9 ms | 1.6 ms | 7.5 ms |
+| 2,000, all chasing a standing player | 7.9 ms | 1.2 ms | 9.1 ms |
 
 Before the behaviour tiers, the all-chasing case cost about 19 ms of simulation. The machine is shared, so numbers move by about 20% between runs.
 
