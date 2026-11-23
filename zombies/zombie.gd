@@ -36,7 +36,7 @@ func _ready() -> void:
 	anim.speed_scale = 0.0  # we seek by hand
 
 
-## Show look `appearance` from the roster (a model plus a material).
+## Show model `appearance` from the roster.
 func set_appearance(roster: ZombieRoster, appearance: int) -> void:
 	var v := roster.variant_of(appearance)
 	if v != variant:
@@ -47,6 +47,12 @@ func set_appearance(roster: ZombieRoster, appearance: int) -> void:
 	if mat != _material:
 		_material = mat
 		body.material_override = mat
+
+
+## Random 0..1 that picks this zombie's clothing colours, see
+## zombie_tint.gdshaderinc.
+func set_tint_seed(t: float) -> void:
+	body.set_instance_shader_parameter("tint_seed", t)
 
 
 ## Size variation is applied to the model only; physics bodies shouldn't be scaled.

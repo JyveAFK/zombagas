@@ -1,7 +1,0 @@
-[gd_resource type="StandardMaterial3D" format=3]
-
-[ext_resource type="Texture2D" path="res://zombies/textures/PolygonZombie_Texture_01_B.png" id="1_ul6je"]
-
-[resource]
-albedo_texture = ExtResource("1_ul6je")
-roughness = 0.9

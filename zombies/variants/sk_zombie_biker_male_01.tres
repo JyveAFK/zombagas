@@ -1,6 +1,5 @@
 [gd_resource type="Resource" script_class="ZombieVariant" format=3]
 
-[ext_resource type="Material" path="res://zombies/materials/zombie_material.tres" id="1_0wouc"]
 [ext_resource type="ArrayMesh" path="res://zombies/variants/sk_zombie_biker_male_01_mesh.res" id="2_pvd74"]
 [ext_resource type="Script" path="res://zombies/zombie_variant.gd" id="3_53i23"]
 [ext_resource type="Skin" path="res://zombies/variants/sk_zombie_biker_male_01_skin.res" id="4_rww31"]
@@ -10,4 +9,3 @@ script = ExtResource("3_53i23")
 display_name = "sk_zombie_biker_male_01"
 mesh = ExtResource("2_pvd74")
 skin = ExtResource("4_rww31")
-material_override = ExtResource("1_0wouc")

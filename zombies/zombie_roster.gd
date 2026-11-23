@@ -1,55 +1,48 @@
 class_name ZombieRoster
 extends Resource
-## Every zombie look the horde can spawn.
+## Every zombie model the horde can spawn.
 ##
-## A look ("appearance") is one model from `variants` wearing one material
-## from `materials`, so 20 models x 3 textures gives 60 looks. Each zombie
-## picks a model (by weight) and a material (evenly) at random.
+## All models share one body material (shaders/zombie_body.gdshader, one
+## texture). Variety between zombies of the same model comes from random
+## clothing colours per zombie, applied in the shader, so it costs nothing
+## in the sprite bakes.
 ##
-## To add models or textures, drop them in res://zombies/models/ or
-## res://zombies/textures/ and run the importer (tools/import_zombies.gd),
-## then re-run the sprite baker scene (zombies/sprite_baker.tscn, F6) so the
-## distant tiers match.
+## To add models, drop them in res://zombies/models/ and run the importer
+## (tools/import_zombies.gd), then re-run the sprite baker scene
+## (zombies/sprite_baker.tscn, F6) so the distant tiers match.
 
 @export var variants: Array[ZombieVariant] = []
-## Materials zombies pick from at random. Empty means each model keeps its
-## own material_override (or the mesh's material).
-@export var materials: Array[Material] = []
+## Body material for every model that doesn't set its own material_override.
+@export var material: Material
 
 
-func material_count() -> int:
-	return maxi(materials.size(), 1)
-
-
+## One "appearance" per model (kept as a separate name in case looks ever
+## stop being one-to-one with models).
 func appearance_count() -> int:
-	return variants.size() * material_count()
+	return variants.size()
 
 
 func variant_of(appearance: int) -> ZombieVariant:
-	return variants[appearance / material_count()]
+	return variants[appearance]
 
 
 func material_of(appearance: int) -> Material:
-	if materials.is_empty():
-		return variant_of(appearance).material_override
-	return materials[appearance % material_count()]
+	var v := variants[appearance]
+	return v.material_override if v.material_override else material
 
 
-## Pick a look at random: model by weight, material evenly.
+## Pick a model at random, by weight.
 func pick(rng: RandomNumberGenerator) -> int:
 	if variants.is_empty():
 		return 0
 	var total := 0.0
 	for v in variants:
 		total += maxf(v.weight, 0.0)
-	var model := variants.size() - 1
 	if total <= 0.0:
-		model = rng.randi_range(0, variants.size() - 1)
-	else:
-		var roll := rng.randf() * total
-		for i in variants.size():
-			roll -= maxf(variants[i].weight, 0.0)
-			if roll <= 0.0:
-				model = i
-				break
-	return model * material_count() + rng.randi_range(0, material_count() - 1)
+		return rng.randi_range(0, variants.size() - 1)
+	var roll := rng.randf() * total
+	for i in variants.size():
+		roll -= maxf(variants[i].weight, 0.0)
+		if roll <= 0.0:
+			return i
+	return variants.size() - 1

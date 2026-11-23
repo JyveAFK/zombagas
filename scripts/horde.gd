@@ -13,9 +13,9 @@ extends Node3D
 ##        far   -> one triangle carrying a posed zombie image, top gently
 ##                 swaying, one MultiMesh
 ##      plus FILLER_COUNT far triangles beyond the arena that are never simulated.
-## All tiers share the same position, heading, walk phase and model variant,
-## so a zombie keeps its look and stride when it changes tier. Sprites come
-## from SpriteBaker: one texture-array layer per variant.
+## All tiers share the same position, heading, walk phase, model and tint
+## seed, so a zombie keeps its look and stride when it changes tier. Sprites
+## come from SpriteBaker: one texture-array layer per model.
 
 const MAX_ZOMBIES := 4000
 const MAX_NEAR := 128
@@ -78,7 +78,8 @@ var phase := PackedFloat32Array()  ## walk cycle 0..1
 var scale_v := PackedFloat32Array()
 var state := PackedByteArray()
 var tier := PackedByteArray()
-var variant := PackedByteArray()  ## look: model + material, see ZombieRoster
+var variant := PackedByteArray()  ## model index in the roster
+var tint_seed := PackedFloat32Array()  ## picks clothing colours, see zombie_tint.gdshaderinc
 
 var flow: FlowField
 var stats := {
@@ -148,16 +149,16 @@ func _load_or_bake_sprites() -> void:
 	if ResourceLoader.exists(SpriteBaker.BAKED_PATH):
 		var saved := load(SpriteBaker.BAKED_PATH) as SpriteBake
 		if SpriteBaker.matches(saved, roster):
-			_on_baked(saved.to_texture())
+			_on_baked(saved)
 			stats.atlas = "loaded"
 			return
 		push_warning("Saved zombie sprites don't match the roster; baking at startup. Run zombies/sprite_baker.tscn to fix.")
 	var baker := BAKER_SCENE.instantiate() as SpriteBaker
 	baker.roster = roster
 	add_child(baker)
-	var tex: Texture2DArray = await baker.bake()
+	var result: SpriteBake = await baker.bake()
 	baker.queue_free()
-	_on_baked(tex)
+	_on_baked(result)
 
 
 func _exit_tree() -> void:
@@ -197,6 +198,7 @@ func set_count(n: int) -> void:
 	state.resize(n)
 	tier.resize(n)
 	variant.resize(n)
+	tint_seed.resize(n)
 	_agent_slot.resize(n)
 	_near_stamp.resize(n)
 	var pp := _player_xz()
@@ -218,6 +220,7 @@ func set_count(n: int) -> void:
 		state[i] = STATE_IDLE
 		tier[i] = TIER_FAR
 		variant[i] = roster.pick(_rng) if roster else 0
+		tint_seed[i] = _rng.randf()
 		_agent_slot[i] = -1
 		_near_stamp[i] = -1
 	count = n
@@ -491,6 +494,7 @@ func _update_tiers() -> void:
 			_mid_buf[o + 12] = floorf(phase[i] * SpriteBaker.FRAMES)
 			_mid_buf[o + 13] = yaw[i]
 			_mid_buf[o + 14] = variant[i]
+			_mid_buf[o + 15] = tint_seed[i]
 			mid_n += 1
 		else:
 			tier[i] = TIER_FAR
@@ -504,6 +508,7 @@ func _update_tiers() -> void:
 			_far_buf[o + 12] = float(i % 97) / 97.0
 			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
 			_far_buf[o + 14] = variant[i]
+			_far_buf[o + 15] = tint_seed[i]
 			far_n += 1
 
 	# Closest near_cap candidates get a 3D body; the overflow becomes sprites.
@@ -537,6 +542,7 @@ func _update_tiers() -> void:
 				_agent_slot[i] = slot
 				if roster and variant[i] < roster.appearance_count():
 					_near_pool[slot].set_appearance(roster, variant[i])
+				_near_pool[slot].set_tint_seed(tint_seed[i])
 				_near_pool[slot].set_body_scale(s)
 				_near_pool[slot].visible = true
 			var m := _near_pool[slot]
@@ -554,6 +560,7 @@ func _update_tiers() -> void:
 			_mid_buf[o + 12] = floorf(phase[i] * SpriteBaker.FRAMES)
 			_mid_buf[o + 13] = yaw[i]
 			_mid_buf[o + 14] = variant[i]
+			_mid_buf[o + 15] = tint_seed[i]
 			mid_n += 1
 		else:
 			tier[i] = TIER_FAR
@@ -567,6 +574,7 @@ func _update_tiers() -> void:
 			_far_buf[o + 12] = float(i % 97) / 97.0
 			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
 			_far_buf[o + 14] = variant[i]
+			_far_buf[o + 15] = tint_seed[i]
 			far_n += 1
 
 	RenderingServer.multimesh_set_buffer(_mid_mm.get_rid(), _mid_buf)
@@ -578,13 +586,15 @@ func _update_tiers() -> void:
 	stats.far = far_n
 
 
-func _on_baked(tex: Texture2DArray) -> void:
-	if tex == null:
+func _on_baked(result: SpriteBake) -> void:
+	var albedo := result.albedo_texture() if result else null
+	var normal := result.normal_texture() if result else null
+	if albedo == null or normal == null:
 		stats.atlas = "unavailable (only 3D zombies are drawn)"
 		return
-	_billboard_mat.set_shader_parameter("atlas", tex)
-	_far_mat.set_shader_parameter("atlas", tex)
-	_filler_mat.set_shader_parameter("atlas", tex)
+	for m in [_billboard_mat, _far_mat, _filler_mat]:
+		m.set_shader_parameter("albedo_atlas", albedo)
+		m.set_shader_parameter("normal_atlas", normal)
 	_far_inst.visible = true
 	_filler_inst.visible = true
 	_atlas_ready = true
@@ -606,13 +616,14 @@ func _build_render() -> void:
 		_near_pool.append(z)
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(SpriteBaker.WORLD_SIZE, SpriteBaker.WORLD_SIZE)
-	quad.center_offset = Vector3(0, SpriteBaker.WORLD_SIZE * 0.5, 0)
+	quad.size = Vector2(SpriteBaker.WORLD_W, SpriteBaker.WORLD_H)
+	quad.center_offset = Vector3(0, SpriteBaker.WORLD_H * 0.5, 0)
 	_billboard_mat = ShaderMaterial.new()
 	_billboard_mat.shader = load("res://shaders/zombie_billboard.gdshader")
 	_billboard_mat.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
-	_billboard_mat.set_shader_parameter("directions", float(SpriteBaker.DIRECTIONS))
-	_billboard_mat.set_shader_parameter("atlas_rows", float(SpriteBaker.ROWS))
+	_billboard_mat.set_shader_parameter("cols", float(SpriteBaker.COLS))
+	_billboard_mat.set_shader_parameter("rows", float(SpriteBaker.ROWS))
+	_copy_tint_params(_billboard_mat)
 	_mid_mm = _make_multimesh(quad, MAX_ZOMBIES)
 	_make_instance(_mid_mm, _billboard_mat)
 	_mid_buf.resize(MAX_ZOMBIES * STRIDE)
@@ -620,11 +631,14 @@ func _build_render() -> void:
 	var tri := _make_triangle_mesh()
 	_far_mat = ShaderMaterial.new()
 	_far_mat.shader = load("res://shaders/zombie_far.gdshader")
-	_far_mat.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
-	_far_mat.set_shader_parameter("atlas_rows", float(SpriteBaker.ROWS))
-	_far_mat.set_shader_parameter("pose_row", float(SpriteBaker.FAR_POSE_ROW))
+	_far_mat.set_shader_parameter("cols", float(SpriteBaker.COLS))
+	_far_mat.set_shader_parameter("rows", float(SpriteBaker.ROWS))
+	_far_mat.set_shader_parameter("pose_col", float(SpriteBaker.FAR_POSE_CELL.x))
+	_far_mat.set_shader_parameter("pose_row", float(SpriteBaker.FAR_POSE_CELL.y))
 	_far_mat.set_shader_parameter("pose_count", float(SpriteBaker.FAR_POSES))
-	_far_mat.set_shader_parameter("sprite_size", SpriteBaker.WORLD_SIZE)
+	_far_mat.set_shader_parameter("sprite_width", SpriteBaker.WORLD_W)
+	_far_mat.set_shader_parameter("sprite_height", SpriteBaker.WORLD_H)
+	_copy_tint_params(_far_mat)
 	_far_mat.set_shader_parameter("grow_start", mid_radius)
 	_far_mm = _make_multimesh(tri, MAX_ZOMBIES)
 	_far_inst = _make_instance(_far_mm, _far_mat)
@@ -640,6 +654,18 @@ func _build_render() -> void:
 	# the bake finishes (a second or two after start).
 	_far_inst.visible = false
 	_filler_inst.visible = false
+
+
+## The sprites use the tint groups the importer found for the body
+## material, so their colours match the 3D zombies.
+func _copy_tint_params(mat: ShaderMaterial) -> void:
+	var body := roster.material if roster else null
+	if not body is ShaderMaterial:
+		return
+	for p in ["tint_ids", "tint_group_count", "tint_base", "tint_colors", "tint_color_count", "tint_variation"]:
+		var v = body.get_shader_parameter(p)
+		if v != null:
+			mat.set_shader_parameter(p, v)
 
 
 func _make_multimesh(mesh: Mesh, n: int) -> MultiMesh:
@@ -665,14 +691,15 @@ func _make_instance(mm: MultiMesh, mat: Material) -> MultiMeshInstance3D:
 	return mi
 
 
-## One triangle big enough to hold a whole sprite cell: at half its height it
-## is exactly one cell wide, so the zombie image fits in the bottom half.
+## One triangle big enough to hold a whole sprite cell: it is twice the
+## cell's height, and at half its height still a little wider than the cell,
+## so the zombie image fits in the bottom half.
 func _make_triangle_mesh() -> ArrayMesh:
-	var w := SpriteBaker.WORLD_SIZE
+	var hw := SpriteBaker.WORLD_W * 1.05
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
-		Vector3(-w, 0.0, 0.0), Vector3(w, 0.0, 0.0), Vector3(0.0, 2.0 * w, 0.0)])
+		Vector3(-hw, 0.0, 0.0), Vector3(hw, 0.0, 0.0), Vector3(0.0, 2.0 * SpriteBaker.WORLD_H, 0.0)])
 	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -706,6 +733,7 @@ func _fill_filler(mm: MultiMesh) -> void:
 			buf[o + 12] = _rng.randf()
 			buf[o + 13] = _rng.randf() * 0.6
 			buf[o + 14] = roster.pick(_rng) if roster else 0
+			buf[o + 15] = _rng.randf()
 			placed += 1
 	RenderingServer.multimesh_set_buffer(mm.get_rid(), buf)
 	mm.visible_instance_count = -1

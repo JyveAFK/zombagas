@@ -1,0 +1,17 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://shaders/zombie_body.gdshader" id="1_jgpsb"]
+[ext_resource type="Texture2D" path="res://zombies/textures/PolygonZombie_Texture_01_A.png" id="2_jsnsm"]
+[ext_resource type="Texture2D" path="res://zombies/materials/tint_ids.res" id="3_jsnsm"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_jgpsb")
+shader_parameter/tint_ids = ExtResource("3_jsnsm")
+shader_parameter/tint_group_count = 3
+shader_parameter/tint_base = PackedVector3Array(0.033104762, 0.074213564, 0.1070231, 0.05951124, 0.05951124, 0.05951124, 0.39157248, 0.4125426, 0.43965715)
+shader_parameter/tint_colors = PackedVector3Array(0.033104762, 0.074213564, 0.1070231, 0.09530746, 0.08865559, 0.07818741, 0, 0, 0, 0, 0, 0, 0.05951124, 0.05951124, 0.05951124, 0.119538434, 0.045186203, 0.038204364, 0, 0, 0, 0, 0, 0, 0.39157248, 0.4125426, 0.43965715, 0.17788841, 0.2050787, 0.09758735, 0, 0, 0, 0, 0, 0)
+shader_parameter/tint_color_count = PackedFloat32Array(2, 2, 2)
+shader_parameter/tint_variation = null
+shader_parameter/albedo_texture = ExtResource("2_jsnsm")
+shader_parameter/roughness = null
