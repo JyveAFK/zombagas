@@ -31,6 +31,16 @@ const MAX_NEIGHBOURS := 8
 ## outside it. 4 keeps roughly the near spacing; further out allows denser.
 const CELL_CAP_CLOSE := 3
 const CELL_CAP_MID := 5
+## Separation: overlaps up to SEPARATION_SLACK metres are left alone, deeper
+## ones ease apart at SEPARATION_RATE m/s per metre of overlap, at most
+## SEPARATION_MAX_SPEED. The player's shove works the same way, faster.
+const SEPARATION_SLACK := 0.06
+const SEPARATION_RATE := 8.0
+const SEPARATION_MAX_SPEED := 2.5
+const SHOVE_RATE := 12.0
+const SHOVE_MAX_SPEED := 4.0
+## How quickly (per second) a zombie's velocity follows what it wants.
+const VELOCITY_RESPONSE := 5.0
 
 const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
 const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
@@ -420,7 +430,10 @@ func _simulate(fltDelta: float) -> void:
 			if fltDistSq < fltStopSq:
 				vc2Desired = Vector2.ZERO  # in arm's reach: stop (attacks come in step 2)
 			elif fltDistSq < 9.0:
-				vc2Desired = vc2ToPlayer / sqrt(fltDistSq)
+				# Arrive: slow down over the last metre instead of walking
+				# full speed into the stop distance and bouncing off it.
+				var fltDist := sqrt(fltDistSq)
+				vc2Desired = vc2ToPlayer / fltDist * clampf(fltDist - fltStopDistance, 0.0, 1.0)
 			else:
 				vc2Desired = objFlow.sample(vc2Pos)
 		elif intIndex % 3 != 0:
@@ -438,6 +451,9 @@ func _simulate(fltDelta: float) -> void:
 		var vc2Push := Vector2.ZERO
 		var intFound := 0
 		var bolBlocked := false
+		# Speed (along our way) of the slowest zombie right in front: we
+		# follow it at that speed instead of stopping dead.
+		var fltLeaderSpeed := INF
 		if intMaxNeighbours > 0:
 			var fltCellX := (vc2Pos.x + fltHalf) * fltInvCell
 			var fltCellY := (vc2Pos.y + fltHalf) * fltInvCell
@@ -462,9 +478,13 @@ func _simulate(fltDelta: float) -> void:
 							var fltDist := sqrt(fltDiffSq)
 							vc2Push += vc2Diff * ((fltRadius - fltDist) / fltDist)
 							intFound += 1
-						# someone close in front of us (dv points from them to us)
-						if bolClose and fltDiffSq < fltAheadSq and -vc2Diff.dot(vc2Desired) > 0.7 * sqrt(fltDiffSq):
+						# Someone close in front of us (vc2Diff points from them to
+						# us): within 1.5 r and roughly straight ahead, or touching
+						# us anywhere on our forward side.
+						var fltAhead := -vc2Diff.dot(vc2Desired)
+						if bolClose and fltDiffSq < fltAheadSq and (fltAhead > 0.7 * sqrt(fltDiffSq) or (fltAhead > 0.0 and fltDiffSq < fltRadiusSq)):
 							bolBlocked = true
+							fltLeaderSpeed = minf(fltLeaderSpeed, maxf(0.0, vc2VelocityArray[intOther].dot(vc2Desired)))
 		# Queue instead of shoving. A chasing zombie doesn't step into a
 		# hash cell that is already full, and a close zombie also waits when
 		# someone is right in front of it. Without this the back rows push
@@ -476,30 +496,54 @@ func _simulate(fltDelta: float) -> void:
 			var intLookY := clampi(int((vc2Look.y + fltHalf) * fltInvCell), 0, intHashWidth - 1)
 			var intLookCell := intLookY * intHashWidth + intLookX
 			var intOwnCell := clampi(int((vc2Pos.y + fltHalf) * fltInvCell), 0, intHashWidth - 1) * intHashWidth + clampi(int((vc2Pos.x + fltHalf) * fltInvCell), 0, intHashWidth - 1)
-			var bolAheadFull := (_intCellEndArray[intLookCell] - _intCellStartArray[intLookCell]) >= intCellCap if intLookCell != intOwnCell \
-					else (_intCellEndArray[intOwnCell] - _intCellStartArray[intOwnCell]) > intCellCap
-			if bolBlocked or bolAheadFull:
+			# Only refuse to step into a cell that is full and more crowded
+			# than our own. Inside an evenly packed crowd every cell is over
+			# the cap, and refusing all of them froze the whole crowd; there
+			# the follow-the-leader rule below keeps the spacing instead.
+			var intLookFill := _intCellEndArray[intLookCell] - _intCellStartArray[intLookCell]
+			var intOwnFill := _intCellEndArray[intOwnCell] - _intCellStartArray[intOwnCell]
+			var bolAheadFull := intLookCell != intOwnCell and intLookFill >= intCellCap and intLookFill >= intOwnFill
+			if bolAheadFull:
 				vc2Desired = Vector2.ZERO
+			elif bolBlocked:
+				# Follow the one in front: walk on at its speed, so a queue
+				# moves as a whole instead of waiting for gaps to open.
+				# Their velocity is per second and ours is still a unit
+				# direction here, hence the division.
+				vc2Desired *= minf(1.0, fltLeaderSpeed / fltSpeedArray[intIndex])
 		vc2Desired *= fltSpeedArray[intIndex]
-		var vc2Vel := vc2VelocityArray[intIndex].lerp(vc2Desired, minf(1.0, fltStep * 3.0))
 
-		# Don't keep walking into the zombie in front: drop the part of our
-		# velocity that points against the separation push. This is what
-		# stops a chasing crowd from compressing into one blob.
+		# Don't keep walking into the zombie in front: drop the part of the
+		# walk that points against the separation push. This is what stops a
+		# chasing crowd from compressing into one blob.
 		var fltPushSq := vc2Push.length_squared()
 		if fltPushSq > 0.0001:
 			var vc2PushDir := vc2Push / sqrt(fltPushSq)
-			var fltInto := vc2Vel.dot(vc2PushDir)
+			var fltInto := vc2Desired.dot(vc2PushDir)
 			if fltInto < 0.0:
-				vc2Vel -= vc2PushDir * fltInto
+				vc2Desired -= vc2PushDir * fltInto
 
-		# The player plows through: zombies in contact get shoved aside.
+		# Separation is a velocity, not a jump in position: overlapping
+		# zombies ease apart at a capped speed, and a small overlap (a
+		# packed crowd that has settled) is left alone. Jumping out of every
+		# overlap each frame is what made a crowd around a standing player
+		# twitch back and forth.
+		var fltPushLen := sqrt(fltPushSq)
+		if fltPushLen > SEPARATION_SLACK:
+			vc2Desired += vc2Push * (minf((fltPushLen - SEPARATION_SLACK) * SEPARATION_RATE, SEPARATION_MAX_SPEED) / fltPushLen)
+
+		# The player plows through: zombies in contact get shoved aside,
+		# also as a (faster) velocity.
 		if fltDistSq < 0.81:
 			intContact += 1
 			var fltDist := sqrt(maxf(fltDistSq, 0.0001))
-			vc2Push -= vc2ToPlayer * ((0.9 - fltDist) / fltDist) * 0.8
+			vc2Desired -= vc2ToPlayer / fltDist * minf((0.9 - fltDist) * SHOVE_RATE, SHOVE_MAX_SPEED)
 
-		var vc2NewPos := vc2Pos + vc2Vel * fltDelta + vc2Push * 0.8
+		var vc2Vel := vc2VelocityArray[intIndex].lerp(vc2Desired, minf(1.0, fltStep * VELOCITY_RESPONSE))
+		if vc2Desired == Vector2.ZERO and vc2Vel.length_squared() < 0.0025:
+			vc2Vel = Vector2.ZERO  # settled: stand still rather than creep
+
+		var vc2NewPos := vc2Pos + vc2Vel * fltDelta
 		if objFlow.move_blocked(vc2Pos, vc2NewPos):
 			var vc2SlideX := Vector2(vc2NewPos.x, vc2Pos.y)
 			var vc2SlideY := Vector2(vc2Pos.x, vc2NewPos.y)
