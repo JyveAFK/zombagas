@@ -21,6 +21,12 @@ extends Node
 ## Run this scene on its own (F6 in the editor) to bake and save to
 ## BAKED_PATH; do that whenever you add or change a model. If no saved bake
 ## matches the roster, the horde bakes in memory at startup instead.
+##
+## While it works, the Status overlay (a CanvasLayer in the scene, so its look
+## can be edited) shows the model, view and pass being captured, a progress
+## bar, and a preview of the latest shot. The same lines go to the Output
+## panel. When run on its own it ends on "Done", with the window left open
+## until you close it (or set bolQuitWhenDone).
 
 signal baked(result: SpriteBake)
 
@@ -49,12 +55,18 @@ const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
 ## Compress the sheets to S3TC: colour as DXT5, normals as DXT1.
 @export var bolCompress := true
+## Close the window as soon as a stand-alone bake has been saved.
+@export var bolQuitWhenDone := false
 
 @onready var nodViewport: SubViewport = $SubViewport
 @onready var nodCamera: Camera3D = $SubViewport/Camera3D
 @onready var nodZombie: Zombie = $SubViewport/Zombie
 
 var _resBakeMaterial: ShaderMaterial
+var _nodStatusLabel: Label
+var _nodProgressBar: ProgressBar
+var _nodPreview: TextureRect
+var _fltLastPrinted := -1.0
 
 
 func _ready() -> void:
@@ -62,15 +74,24 @@ func _ready() -> void:
 	nodCamera.size = WORLD_H
 	nodCamera.keep_aspect = Camera3D.KEEP_HEIGHT
 	nodCamera.position = Vector3(0.0, WORLD_H * 0.5, 5.0)
+	_setup_status()
 	if get_tree().current_scene == self:
-		# Run on its own: bake, save, quit.
+		# Run on its own: bake, save, then say so.
 		var resResult: SpriteBake = await bake()
 		if resResult:
+			_set_status("Saving to %s ..." % BAKED_PATH, 1.0)
+			await RenderingServer.frame_post_draw
 			DirAccess.make_dir_recursive_absolute(BAKED_PATH.get_base_dir())
 			var intError := ResourceSaver.save(resResult, BAKED_PATH)
-			print("Baked %d zombie models to %s (%.0f KB): %s" % [
-				resResult.resLayerArray.size(), BAKED_PATH, resResult.size_bytes() / 1024.0, error_string(intError)])
-		get_tree().quit()
+			if intError == OK:
+				_set_status("Done. Baked %d zombie model(s) and saved them to %s (%.0f KB).\nYou can close this window." % [
+					resResult.resLayerArray.size(), BAKED_PATH, resResult.size_bytes() / 1024.0], 1.0)
+			else:
+				_set_status("FAILED to save %s: %s" % [BAKED_PATH, error_string(intError)], 1.0)
+		if bolQuitWhenDone or DisplayServer.get_name() == "headless":
+			get_tree().quit()
+		elif get_window():
+			get_window().title = "Sprite baker: finished"
 
 
 ## True if `bake_res` was made for this roster with the current layout.
@@ -87,42 +108,65 @@ static func matches(resBake: SpriteBake, resRosterIn: ZombieRoster) -> bool:
 ## Photograph every model. Returns null when nothing can be rendered
 ## (headless runs) or the roster is empty.
 func bake() -> SpriteBake:
-	if DisplayServer.get_name() == "headless" or resRoster == null or resRoster.resVariantArray.is_empty():
+	if DisplayServer.get_name() == "headless":
+		_set_status("Can't bake sprites in a headless run: nothing is rendered.", 0.0)
+		baked.emit(null)
+		return null
+	if resRoster == null or resRoster.resVariantArray.is_empty():
+		_set_status("Nothing to bake: the roster has no zombie models. Run tools/import_zombies.gd first.", 0.0)
 		baked.emit(null)
 		return null
 
 	_resBakeMaterial = ShaderMaterial.new()
 	_resBakeMaterial.shader = BAKE_SHADER
 	var resResult := SpriteBake.new()
+	var intModelCount := resRoster.appearance_count()
+	_set_status("Starting sprite bake: %d model(s) ..." % intModelCount, 0.0)
 	await RenderingServer.frame_post_draw
 	if not await _calibrate():
+		_set_status("FAILED: the viewport returned no image while calibrating.", 0.0)
 		baked.emit(null)
 		return null
-	for intModel in resRoster.appearance_count():
+	# Captures are most of the work; compression gets the last part of the bar.
+	var fltCaptureShare := 0.9 if bolCompress else 1.0
+	for intModel in intModelCount:
+		var strModelName := _model_name(intModel)
 		nodZombie.set_appearance(resRoster, intModel)
 		nodZombie.set_body_scale(1.0)
 		_copy_material_params(resRoster.material_of(intModel))
 		nodZombie.nodBody.material_override = _resBakeMaterial
 		var resAlbedo := Image.create(CELL_W * COLS, CELL_H * ROWS, false, Image.FORMAT_RGBA8)
 		var resNormal := Image.create(CELL_W * COLS, CELL_H * ROWS, false, Image.FORMAT_RGBA8)
-		var objShotArray := []  # [cell, rotation, animation, t01]
+		var objShotArray := []  # [cell, rotation, animation, t01, label]
 		for intFrame in FRAMES:
 			var fltT := float(intFrame) / FRAMES
-			objShotArray.append([Vector2i(intFrame, 0), PI, nodZombie.strWalkAnimation, fltT])
-			objShotArray.append([Vector2i(intFrame, 1), PI + OFF_ANGLE, nodZombie.strWalkAnimation, fltT])
-		objShotArray.append([SIDE_CELL, PI + PI * 0.5, nodZombie.strWalkAnimation, 0.0])
-		objShotArray.append([REAR_CELL, 0.0, nodZombie.strWalkAnimation, 0.0])
+			objShotArray.append([Vector2i(intFrame, 0), PI, nodZombie.strWalkAnimation, fltT,
+					"front walk, frame %d of %d" % [intFrame + 1, FRAMES]])
+			objShotArray.append([Vector2i(intFrame, 1), PI + OFF_ANGLE, nodZombie.strWalkAnimation, fltT,
+					"off-angle walk, frame %d of %d" % [intFrame + 1, FRAMES]])
+		objShotArray.append([SIDE_CELL, PI + PI * 0.5, nodZombie.strWalkAnimation, 0.0, "side view"])
+		objShotArray.append([REAR_CELL, 0.0, nodZombie.strWalkAnimation, 0.0, "rear view"])
 		for intPose in FAR_POSES:
 			objShotArray.append([FAR_POSE_CELL + Vector2i(intPose, 0), PI + FAR_POSE_TURN[intPose],
-					nodZombie.strFarPoseAnimation, float(intPose) / FAR_POSES])
-		for objShot in objShotArray:
+					nodZombie.strFarPoseAnimation, float(intPose) / FAR_POSES,
+					"reaching pose %d of %d" % [intPose + 1, FAR_POSES]])
+		for intShot in objShotArray.size():
+			var objShot: Array = objShotArray[intShot]
 			nodZombie.rotation.y = objShot[1]
 			nodZombie.pose(objShot[2], objShot[3])
 			for intPass in 2:
+				var fltDone := (intModel + (intShot * 2.0 + intPass) / (objShotArray.size() * 2.0)) / intModelCount
+				_set_status("Model %d of %d (%s): %s, %s pass" % [intModel + 1, intModelCount, strModelName,
+						objShot[4], "colour" if intPass == 0 else "normal"], fltDone * fltCaptureShare)
 				_resBakeMaterial.set_shader_parameter("normal_pass", intPass == 1)
 				if not await _capture(resAlbedo if intPass == 0 else resNormal, objShot[0]):
+					_set_status("FAILED: the viewport returned no image for model %d (%s), %s." % [
+							intModel + 1, strModelName, objShot[4]], fltDone * fltCaptureShare)
 					baked.emit(null)
 					return null
+		_set_status("Model %d of %d (%s): packing tint groups and mipmaps" % [intModel + 1, intModelCount, strModelName],
+				float(intModel + 1) / intModelCount * fltCaptureShare)
+		await RenderingServer.frame_post_draw
 		_move_groups_to_alpha(resAlbedo, resNormal)
 		resAlbedo.generate_mipmaps()
 		resNormal.convert(Image.FORMAT_RGB8)  # no alpha, so it compresses to DXT1
@@ -132,13 +176,20 @@ func bake() -> SpriteBake:
 
 	if bolCompress:
 		var bolOk := true
+		var intSheetCount := resResult.resLayerArray.size() * 2
+		var intSheet := 0
 		for resListArray in [resResult.resLayerArray, resResult.resNormalLayerArray]:
 			for resImage: Image in resListArray:
+				_set_status("Compressing sheet %d of %d ..." % [intSheet + 1, intSheetCount],
+						fltCaptureShare + (1.0 - fltCaptureShare) * intSheet / intSheetCount)
+				intSheet += 1
+				await RenderingServer.frame_post_draw
 				if resImage.compress(Image.COMPRESS_S3TC, Image.COMPRESS_SOURCE_SRGB if resListArray == resResult.resLayerArray else Image.COMPRESS_SOURCE_GENERIC) != OK:
 					bolOk = false
 		if not bolOk:
 			push_warning("SpriteBaker: compression failed; keeping uncompressed sheets.")
 
+	_set_status("Sprite bake finished: %d model(s)." % intModelCount, 1.0)
 	baked.emit(resResult)
 	return resResult
 
@@ -193,8 +244,8 @@ func _calibrate() -> bool:
 	nodZombie.visible = true
 	if resImage == null or resImage.is_empty():
 		return false
-	@warning_ignore("integer_division")
-	var fltRed := resImage.get_pixel(CELL_W / 2, CELL_H / 2).r
+	var vc2Centre := Vector2i(CELL_W, CELL_H) / 2
+	var fltRed := resImage.get_pixel(vc2Centre.x, vc2Centre.y).r
 	_resBakeMaterial.set_shader_parameter("output_to_srgb", absf(fltRed - 0.5) < 0.1)
 	return true
 
@@ -209,3 +260,74 @@ func _capture(resAtlas: Image, objCell: Vector2i) -> bool:
 	resImage.convert(Image.FORMAT_RGBA8)
 	resAtlas.blit_rect(resImage, Rect2i(0, 0, CELL_W, CELL_H), objCell * Vector2i(CELL_W, CELL_H))
 	return true
+
+
+func _model_name(intModel: int) -> String:
+	var resVariant := resRoster.variant_of(intModel)
+	if resVariant and resVariant.strDisplayName != "":
+		return resVariant.strDisplayName
+	return "model %d" % (intModel + 1)
+
+
+## Show a line on the overlay (and the window title when run on its own),
+## and print it. Progress is 0..1.
+func _set_status(strText: String, fltProgress: float) -> void:
+	if _nodStatusLabel:
+		_nodStatusLabel.text = strText
+	if _nodProgressBar:
+		_nodProgressBar.value = fltProgress * 100.0
+	var bolStandAlone := is_inside_tree() and get_tree().current_scene == self
+	if bolStandAlone and get_window():
+		get_window().title = "Sprite baker: %d%%" % roundi(fltProgress * 100.0)
+	# Print every line except per-shot ones, which only print every 10%.
+	if not strText.begins_with("Model ") or strText.ends_with("mipmaps") or fltProgress - _fltLastPrinted >= 0.1:
+		_fltLastPrinted = fltProgress
+		print("[SpriteBaker %3d%%] %s" % [roundi(fltProgress * 100.0), strText.replace("\n", " ")])
+
+
+## Find the Status overlay in the scene; build a default one only if the
+## scene doesn't have it.
+func _setup_status() -> void:
+	if get_node_or_null("Status") == null:
+		build_status_ui(self, false)
+	_nodStatusLabel = get_node_or_null("Status/Panel/Box/StatusLabel") as Label
+	_nodProgressBar = get_node_or_null("Status/Panel/Box/ProgressBar") as ProgressBar
+	_nodPreview = get_node_or_null("Status/Panel/Box/Preview") as TextureRect
+	if _nodPreview and _nodPreview.texture == null:
+		_nodPreview.texture = nodViewport.get_texture()
+
+
+## Adds the Status overlay (CanvasLayer > PanelContainer > VBoxContainer with
+## a label, a progress bar and a preview of the shot) under nodBaker. With
+## bolOwned the nodes are owned by nodBaker, so they save into its scene.
+static func build_status_ui(nodBaker: Node, bolOwned: bool) -> void:
+	var nodStatus := CanvasLayer.new()
+	nodStatus.name = "Status"
+	var nodPanel := PanelContainer.new()
+	nodPanel.name = "Panel"
+	nodPanel.position = Vector2(16.0, 16.0)
+	var nodBox := VBoxContainer.new()
+	nodBox.name = "Box"
+	var nodLabel := Label.new()
+	nodLabel.name = "StatusLabel"
+	nodLabel.text = "Sprite baker: waiting to start"
+	nodLabel.custom_minimum_size = Vector2(520.0, 0.0)
+	nodLabel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var nodBar := ProgressBar.new()
+	nodBar.name = "ProgressBar"
+	nodBar.custom_minimum_size = Vector2(520.0, 20.0)
+	var nodPreview := TextureRect.new()
+	nodPreview.name = "Preview"
+	nodPreview.custom_minimum_size = Vector2(CELL_W * 2.0, CELL_H * 2.0)
+	nodPreview.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	nodPreview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	nodPreview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	nodPreview.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	nodBaker.add_child(nodStatus)
+	nodStatus.add_child(nodPanel)
+	nodPanel.add_child(nodBox)
+	for nodChild: Node in [nodLabel, nodBar, nodPreview]:
+		nodBox.add_child(nodChild)
+	if bolOwned:
+		for nodOwned: Node in [nodStatus, nodPanel, nodBox, nodLabel, nodBar, nodPreview]:
+			nodOwned.owner = nodBaker

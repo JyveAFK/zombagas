@@ -189,8 +189,8 @@ func _build(intTarget: int) -> void:
 			if intCostArray[intCell] != intCur:
 				continue  # stale entry, already settled cheaper
 			var intCellX := intCell % intWidth
-			@warning_ignore("integer_division")
-			var intCellY := intCell / intWidth
+			# exact: doubles divide whole numbers this small without error
+			var intCellY := floori(float(intCell) / intWidth)
 			for intDir in 8:
 				var intNeighbourX: int = intCellX + _NX[intDir]
 				var intNeighbourY: int = intCellY + _NY[intDir]
@@ -224,8 +224,7 @@ func _build(intTarget: int) -> void:
 	for intCell in intCellCount:
 		var intHere := intCostArray[intCell]
 		var intCellX := intCell % intWidth
-		@warning_ignore("integer_division")
-		var intCellY := intCell / intWidth
+		var intCellY := floori(float(intCell) / intWidth)
 		var vc2Dir := Vector2.ZERO
 		for intDir in 8:
 			var intNeighbourX: int = intCellX + _NX[intDir]

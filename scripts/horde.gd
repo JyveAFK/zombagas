@@ -263,8 +263,8 @@ func nearest_gap_stats() -> Vector2:
 	if fltGapArray.is_empty():
 		return Vector2.ZERO
 	fltGapArray.sort()
-	@warning_ignore("integer_division")
-	return Vector2(fltGapArray[fltGapArray.size() / 2], fltGapArray[fltGapArray.size() / 20])
+	var intGapCount := fltGapArray.size()
+	return Vector2(fltGapArray[floori(intGapCount * 0.5)], fltGapArray[floori(intGapCount * 0.05)])
 
 
 func _player_xz() -> Vector2:
@@ -769,8 +769,7 @@ func _fill_filler(resMultiMesh: MultiMesh) -> void:
 		var fltAngle := _objRng.randf() * TAU
 		var fltRadius := sqrt(_objRng.randf_range(fltInner * fltInner, fltOuter * fltOuter))
 		var vc2Centre := Vector2(cos(fltAngle), sin(fltAngle)) * fltRadius
-		@warning_ignore("integer_division")
-		var intMembers := mini(FILLER_COUNT / intClumps + _objRng.randi_range(-20, 20), FILLER_COUNT - intPlaced)
+		var intMembers := mini(floori(float(FILLER_COUNT) / intClumps) + _objRng.randi_range(-20, 20), FILLER_COUNT - intPlaced)
 		for intMember in intMembers:
 			var vc2Pos := vc2Centre + Vector2(_objRng.randfn(0.0, 7.0), _objRng.randfn(0.0, 7.0))
 			if vc2Pos.length() < fltInner:
