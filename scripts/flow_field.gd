@@ -7,6 +7,11 @@ extends RefCounted
 ## the downhill direction. A zombie just reads the direction under its feet,
 ## so the cost is the same for 50 zombies or 5,000.
 ##
+## Terrain: bake_heights() samples the ground height of every cell from the
+## physics world. Neighbouring cells only connect when the height difference
+## is a climbable step (max_step), so ramps and stairs work and taller ledges
+## act as walls. The sim stays 2D; zombies read their height from the grid.
+##
 ## The field is rebuilt on a WorkerThreadPool thread whenever the player moves
 ## into a new cell, then swapped in when ready, so the rebuild never stalls a
 ## frame. Zombies follow the previous field for the few frames in between.
@@ -22,6 +27,10 @@ var origin: Vector2  ## world XZ of the corner of cell (0, 0)
 var w: int
 var h: int
 var blocked := PackedByteArray()
+## Ground height of each cell (0 until bake_heights runs).
+var heights := PackedFloat32Array()
+## Tallest step a zombie can walk up or down between neighbouring cells.
+var max_step := 0.5
 ## Current direction per cell (unit vector, or zero where unreachable).
 var dirs := PackedVector2Array()
 var target_cell := -1
@@ -42,6 +51,7 @@ func _init(half_extent: float, p_cell_size: float) -> void:
 	h = w
 	origin = Vector2(-half_extent, -half_extent)
 	blocked.resize(w * h)
+	heights.resize(w * h)
 	dirs.resize(w * h)
 
 
@@ -54,6 +64,45 @@ func block_rect(r: Rect2) -> void:
 	for y in range(y0, y1 + 1):
 		for x in range(x0, x1 + 1):
 			blocked[y * w + x] = 1
+
+
+## Raycast down onto every cell centre to find the ground. Cells whose
+## ground is steeper than max_slope_deg are blocked. Cells with no ground
+## under them keep height 0. Call when the level's collision is in place.
+func bake_heights(space: PhysicsDirectSpaceState3D, top := 60.0, mask := 1, max_slope_deg := 50.0) -> void:
+	finish()  # a rebuild in flight reads heights; let it end first
+	var t0 := Time.get_ticks_usec()
+	var min_normal_y := cos(deg_to_rad(max_slope_deg))
+	var query := PhysicsRayQueryParameters3D.new()
+	query.collision_mask = mask
+	for cy in h:
+		for cx in w:
+			var x := origin.x + (cx + 0.5) * cell_size
+			var z := origin.y + (cy + 0.5) * cell_size
+			query.from = Vector3(x, top, z)
+			query.to = Vector3(x, -10.0, z)
+			var hit := space.intersect_ray(query)
+			if hit.is_empty():
+				continue
+			var c := cy * w + cx
+			heights[c] = hit.position.y
+			if hit.normal.y < min_normal_y:
+				blocked[c] = 1
+	target_cell = -1  # force a rebuild with the new heights
+	print("FlowField: baked %d cell heights in %d ms" % [w * h, (Time.get_ticks_usec() - t0) / 1000])
+
+
+## Height of the cell under a world position.
+func height_at(p: Vector2) -> float:
+	return heights[world_to_cell(p)]
+
+
+## True if a zombie can't move from `from` to `to`: the target cell is
+## solid, or the step between the two cells is too tall.
+func move_blocked(from: Vector2, to: Vector2) -> bool:
+	if is_blocked(to):
+		return true
+	return absf(heights[world_to_cell(to)] - heights[world_to_cell(from)]) > max_step
 
 
 func world_to_cell(p: Vector2) -> int:
@@ -147,7 +196,7 @@ func _build(target: int) -> void:
 				if nx < 0 or ny < 0 or nx >= w or ny >= h:
 					continue
 				var nc := ny * w + nx
-				if blocked[nc] != 0:
+				if blocked[nc] != 0 or absf(heights[nc] - heights[c]) > max_step:
 					continue
 				var step := ORTHO_COST
 				if dir_i >= 4:
@@ -181,8 +230,12 @@ func _build(target: int) -> void:
 			var ny: int = cy + _NY[dir_i]
 			if nx < 0 or ny < 0 or nx >= w or ny >= h:
 				continue
-			var other := cost[ny * w + nx]
+			var nc := ny * w + nx
+			var other := cost[nc]
 			if other >= here:
+				continue
+			# don't point down a ledge the zombie can't step off
+			if here != UNREACHED and absf(heights[nc] - heights[c]) > max_step:
 				continue
 			# Blocked cells are UNREACHED, so they never pull; a blocked cell
 			# itself (here == UNREACHED) points out toward open ground.

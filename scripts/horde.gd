@@ -8,13 +8,14 @@ extends Node3D
 ##      push apart from neighbours, slide along obstacles. Zombies beyond
 ##      mid_radius only think every 4th frame, at 4x the timestep.
 ##   2. Pick a tier by distance from the camera:
-##        near  -> full 3D ZombieModel from a fixed pool (closest near_cap)
+##        near  -> full 3D zombie.tscn from a fixed pool (closest near_cap)
 ##        mid   -> flipbook billboard, one MultiMesh
 ##        far   -> one triangle carrying a posed zombie image, top gently
 ##                 swaying, one MultiMesh
 ##      plus FILLER_COUNT far triangles beyond the arena that are never simulated.
-## All tiers share the same position, heading and walk phase, so a zombie
-## keeps its stride when it changes tier.
+## All tiers share the same position, heading, walk phase and model variant,
+## so a zombie keeps its look and stride when it changes tier. Sprites come
+## from SpriteBaker: one texture-array layer per variant.
 
 const MAX_ZOMBIES := 4000
 const MAX_NEAR := 128
@@ -25,6 +26,14 @@ const INDEX_BITS := 20
 const INDEX_MASK := (1 << INDEX_BITS) - 1
 ## Must be at least twice the largest separation radius.
 const HASH_CELL := 2.2
+const MAX_NEIGHBOURS := 8
+## How many zombies a hash cell (2.2 m square) may hold before others queue
+## outside it. 4 keeps roughly the near spacing; further out allows denser.
+const CELL_CAP_CLOSE := 3
+const CELL_CAP_MID := 5
+
+const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
+const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
 
 const STATE_IDLE := 0
 const STATE_CHASE := 1
@@ -33,6 +42,8 @@ const TIER_MID := 1
 const TIER_FAR := 2
 
 @export var initial_count := 600
+## The zombie models to spawn. Each zombie picks one at random.
+@export var roster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
 ## Within this many metres of the camera a zombie is drawn in full 3D...
 @export var near_radius := 9.0
 ## ...but never more than this many at once (the closest ones win).
@@ -42,10 +53,11 @@ const TIER_FAR := 2
 ## Idle zombies start chasing inside this radius of the player.
 @export var aggro_radius := 35.0
 ## Personal space between zombies. Zombies within crowd_space_radius of the
-## player (roughly the 3D range) keep the wider spacing so the crowd around
-## you reads as individuals instead of a clump.
+## player (roughly the 3D range) keep the wider spacing and queue behind each
+## other, so the crowd around you reads as individuals instead of a clump.
+## Further out zombies only do cheap spacing, since they're sprites anyway.
 @export var separation_radius := 0.8
-@export var separation_radius_near := 1.05
+@export var separation_radius_near := 1.1
 @export var crowd_space_radius := 12.0
 ## Chasing zombies stop this far from the player instead of piling in.
 @export var stop_distance := 1.3
@@ -58,6 +70,7 @@ var debug_tint := false
 
 var count := 0
 var pos := PackedVector2Array()  ## XZ position
+var ypos := PackedFloat32Array()  ## height, eased toward the ground grid
 var vel := PackedVector2Array()
 var yaw := PackedFloat32Array()  ## heading, 0 faces -Z
 var speed := PackedFloat32Array()
@@ -65,6 +78,7 @@ var phase := PackedFloat32Array()  ## walk cycle 0..1
 var scale_v := PackedFloat32Array()
 var state := PackedByteArray()
 var tier := PackedByteArray()
+var variant := PackedByteArray()  ## look: model + material, see ZombieRoster
 
 var flow: FlowField
 var stats := {
@@ -78,10 +92,17 @@ var _frame := 0
 var _time := 0.0
 var _hash_w := 0
 var _keys := PackedInt64Array()
+var _cell_start := PackedInt32Array()
+var _cell_end := PackedInt32Array()
 var _near_keys := PackedInt64Array()
-var _near_used := 0
 
-var _near_pool: Array[ZombieModel] = []
+var _near_pool: Array[Zombie] = []
+## Which agent each pooled 3D zombie shows (-1 = free), and the reverse.
+## Assignments stick while an agent stays near, so meshes only swap when a
+## new zombie enters the 3D range.
+var _slot_agent := PackedInt32Array()
+var _agent_slot := PackedInt32Array()
+var _near_stamp := PackedInt32Array()
 var _mid_mm: MultiMesh
 var _far_mm: MultiMesh
 var _far_inst: MultiMeshInstance3D
@@ -101,14 +122,42 @@ func _ready() -> void:
 	for r in obstacles:
 		flow.block_rect(r.grow(0.4))
 	_hash_w = int(ceil(arena_half * 2.0 / HASH_CELL)) + 1
+	_cell_start.resize(_hash_w * _hash_w)
+	_cell_end.resize(_hash_w * _hash_w)
 	_build_render()
 	set_count(initial_count)
 	flow.request_target(_player_xz())
 
-	var baker := ImpostorBaker.new()
+	_load_or_bake_sprites()
+	_bake_terrain()
+
+
+## Sample the level's ground heights once its collision is in the physics
+## world, so zombies follow ramps, stairs and terraces.
+func _bake_terrain() -> void:
+	await get_tree().physics_frame
+	if not is_inside_tree():
+		return
+	flow.bake_heights(get_world_3d().direct_space_state)
+	for i in count:
+		ypos[i] = flow.height_at(pos[i])
+
+
+## Use the saved bake if it matches the roster, otherwise bake in memory.
+func _load_or_bake_sprites() -> void:
+	if ResourceLoader.exists(SpriteBaker.BAKED_PATH):
+		var saved := load(SpriteBaker.BAKED_PATH) as SpriteBake
+		if SpriteBaker.matches(saved, roster):
+			_on_baked(saved.to_texture())
+			stats.atlas = "loaded"
+			return
+		push_warning("Saved zombie sprites don't match the roster; baking at startup. Run zombies/sprite_baker.tscn to fix.")
+	var baker := BAKER_SCENE.instantiate() as SpriteBaker
+	baker.roster = roster
 	add_child(baker)
-	baker.baked.connect(_on_baked)
-	baker.bake()
+	var tex: Texture2DArray = await baker.bake()
+	baker.queue_free()
+	_on_baked(tex)
 
 
 func _exit_tree() -> void:
@@ -139,6 +188,7 @@ func set_count(n: int) -> void:
 	n = clampi(n, 0, MAX_ZOMBIES)
 	var old := count
 	pos.resize(n)
+	ypos.resize(n)
 	vel.resize(n)
 	yaw.resize(n)
 	speed.resize(n)
@@ -146,6 +196,9 @@ func set_count(n: int) -> void:
 	scale_v.resize(n)
 	state.resize(n)
 	tier.resize(n)
+	variant.resize(n)
+	_agent_slot.resize(n)
+	_near_stamp.resize(n)
 	var pp := _player_xz()
 	for i in range(old, n):
 		var p := Vector2.ZERO
@@ -155,6 +208,7 @@ func set_count(n: int) -> void:
 			if p.distance_to(pp) > 20.0 and not flow.is_blocked(p):
 				break
 		pos[i] = p
+		ypos[i] = flow.height_at(p)
 		vel[i] = Vector2.ZERO
 		yaw[i] = _rng.randf() * TAU
 		# a few runners keep things tense
@@ -163,6 +217,9 @@ func set_count(n: int) -> void:
 		scale_v[i] = _rng.randf_range(0.9, 1.08)
 		state[i] = STATE_IDLE
 		tier[i] = TIER_FAR
+		variant[i] = roster.pick(_rng) if roster else 0
+		_agent_slot[i] = -1
+		_near_stamp[i] = -1
 	count = n
 	_keys.resize(n)
 
@@ -174,6 +231,26 @@ func set_debug_tint(on: bool) -> void:
 	_filler_mat.set_shader_parameter("debug_tint", on)
 	for m in _near_pool:
 		m.set_debug_overlay(_debug_overlay if on else null)
+
+
+## For tests: (median, 5th percentile) distance from each zombie within
+## crowd_space_radius of the player to its nearest neighbour.
+func nearest_gap_stats() -> Vector2:
+	var pp := _player_xz()
+	var gaps := PackedFloat32Array()
+	var lim2 := crowd_space_radius * crowd_space_radius
+	for i in count:
+		if pos[i].distance_squared_to(pp) > lim2:
+			continue
+		var best := INF
+		for j in count:
+			if j != i:
+				best = minf(best, pos[i].distance_squared_to(pos[j]))
+		gaps.append(sqrt(best))
+	if gaps.is_empty():
+		return Vector2.ZERO
+	gaps.sort()
+	return Vector2(gaps[gaps.size() / 2], gaps[gaps.size() / 20])
 
 
 func _player_xz() -> Vector2:
@@ -193,14 +270,26 @@ func _simulate(dt: float) -> void:
 	var inv_cell := 1.0 / HASH_CELL
 	var hw := _hash_w
 
-	# Spatial hash: sort (cell << INDEX_BITS | index) keys natively, then find
-	# each cell's run with a binary search. No per-cell arrays to clear.
+	# Spatial hash: sort (cell << INDEX_BITS | index) keys natively, then
+	# record where each cell's run starts and ends in the sorted keys.
 	for i in n:
 		var p := pos[i]
 		var cx := clampi(int((p.x + half) * inv_cell), 0, hw - 1)
 		var cy := clampi(int((p.y + half) * inv_cell), 0, hw - 1)
 		_keys[i] = ((cy * hw + cx) << INDEX_BITS) | i
 	_keys.sort()
+	_cell_start.fill(0)
+	_cell_end.fill(0)
+	var prev_cell := -1
+	for j in n:
+		var c := _keys[j] >> INDEX_BITS
+		if c != prev_cell:
+			_cell_start[c] = j
+			if prev_cell != -1:
+				_cell_end[prev_cell] = j
+			prev_cell = c
+	if prev_cell != -1:
+		_cell_end[prev_cell] = n
 
 	var pp := _player_xz()
 	var space2 := crowd_space_radius * crowd_space_radius
@@ -209,7 +298,8 @@ func _simulate(dt: float) -> void:
 	var lose := aggro_radius * 1.6
 	var lose2 := lose * lose
 	var mid2 := mid_radius * mid_radius
-	var slice := _frame & 3
+	var slice4 := _frame & 3
+	var slice2 := _frame & 1
 	var contact := 0
 	var chasing := 0
 
@@ -227,52 +317,100 @@ func _simulate(dt: float) -> void:
 		if st == STATE_CHASE:
 			chasing += 1
 
-		# Far zombies think in turns: a quarter of them per frame.
+		# Behaviour is tiered by distance from the player, like rendering:
+		#   close (< crowd_space_radius): every frame, full spacing and queueing
+		#   mid   (< mid_radius): every other frame, cheap spacing (own cell,
+		#         3 neighbours), head for the player
+		#   far:  a quarter per frame, no spacing, head for the player
+		# The timestep scales to match how often a zombie thinks.
+		var close := d2 < space2
 		var h := dt
+		var max_n := MAX_NEIGHBOURS
 		if d2 > mid2:
-			if (i & 3) != slice:
+			if (i & 3) != slice4:
 				continue
 			h = dt * 4.0
+			max_n = 0
+		elif not close:
+			if (i & 1) != slice2:
+				continue
+			h = dt * 2.0
+			max_n = 3
+		elif vel[i].length_squared() < 0.04 and (i & 1) != slice2:
+			continue  # close but standing in the queue: every other frame is plenty
+		elif vel[i].length_squared() < 0.04:
+			h = dt * 2.0
 
+		# Where this zombie wants to go. Heading for the player uses the
+		# flow field: it's one lookup in a map that's already built, as cheap
+		# as a straight line, and it stops zombies jamming against walls.
 		var desired := Vector2.ZERO
 		if st == STATE_CHASE:
 			if d2 < stop2:
 				desired = Vector2.ZERO  # in arm's reach: stop (attacks come in step 2)
 			elif d2 < 9.0:
-				desired = to_p / sqrt(d2) * speed[i]
+				desired = to_p / sqrt(d2)
 			else:
-				desired = flow.sample(p) * speed[i]
+				desired = flow.sample(p)
 		elif i % 3 != 0:
-			# idle shuffle; every third idle zombie just stands and sways
+			# Idle: mill about slowly wherever they are (on any level) until
+			# the player comes within aggro_radius. Every third one just stands.
 			var a := float(i) * 2.39996 + sin(_time * 0.13 + float(i)) * 2.5
-			desired = Vector2(cos(a), sin(a)) * 0.35
-		var v := vel[i].lerp(desired, minf(1.0, h * 3.0))
+			desired = Vector2(cos(a), sin(a)) * 0.25 / speed[i]
 
-		# Separation against the 2x2 hash cells nearest this zombie.
-		var r := separation_radius_near if d2 < space2 else separation_radius
+		# Separation. Close zombies check the 2x2 hash cells around them and
+		# also look for someone directly ahead; mid zombies check their own
+		# cell only.
+		var r := separation_radius_near if close else separation_radius
 		var r2 := r * r
+		var ahead2 := r2 * 2.25  # 1.5 r
 		var push := Vector2.ZERO
-		var cx0 := clampi(int((p.x + half) * inv_cell - 0.5), 0, hw - 2)
-		var cy0 := clampi(int((p.y + half) * inv_cell - 0.5), 0, hw - 2)
-		for oy in 2:
-			var row := (cy0 + oy) * hw + cx0
-			for ox in 2:
-				var cell := row + ox
-				var key_end := (cell + 1) << INDEX_BITS
-				var j := _keys.bsearch(cell << INDEX_BITS)
-				while j < n:
-					var k := _keys[j]
-					if k >= key_end:
-						break
-					j += 1
-					var other := k & INDEX_MASK
-					if other == i:
-						continue
-					var dv := p - pos[other]
-					var dd := dv.length_squared()
-					if dd < r2 and dd > 0.000001:
-						var dist := sqrt(dd)
-						push += dv * ((r - dist) / dist)
+		var found := 0
+		var blocked := false
+		if max_n > 0:
+			var fx := (p.x + half) * inv_cell
+			var fy := (p.y + half) * inv_cell
+			var cx0 := clampi(int(fx - 0.5), 0, hw - 2) if close else clampi(int(fx), 0, hw - 1)
+			var cy0 := clampi(int(fy - 0.5), 0, hw - 2) if close else clampi(int(fy), 0, hw - 1)
+			var span := 2 if close else 1
+			for oy in span:
+				var row := (cy0 + oy) * hw + cx0
+				for ox in span:
+					var j := _cell_start[row + ox]
+					var e := _cell_end[row + ox]
+					while j < e and found < max_n:
+						var other := _keys[j] & INDEX_MASK
+						j += 1
+						if other == i:
+							continue
+						if absf(ypos[other] - ypos[i]) > 1.0:
+							continue  # on another level (above or below a ledge)
+						var dv := p - pos[other]
+						var dd := dv.length_squared()
+						if dd < r2 and dd > 0.000001:
+							var dist := sqrt(dd)
+							push += dv * ((r - dist) / dist)
+							found += 1
+						# someone close in front of us (dv points from them to us)
+						if close and dd < ahead2 and -dv.dot(desired) > 0.7 * sqrt(dd):
+							blocked = true
+		# Queue instead of shoving. A chasing zombie doesn't step into a
+		# hash cell that is already full, and a close zombie also waits when
+		# someone is right in front of it. Without this the back rows push
+		# the front rows together and the crowd packs into a blob.
+		if st == STATE_CHASE and d2 > stop2 + 1.0:
+			var cell_cap := CELL_CAP_CLOSE if close else CELL_CAP_MID
+			var look := p + desired * HASH_CELL * 0.75
+			var lcx := clampi(int((look.x + half) * inv_cell), 0, hw - 1)
+			var lcy := clampi(int((look.y + half) * inv_cell), 0, hw - 1)
+			var lc := lcy * hw + lcx
+			var own := clampi(int((p.y + half) * inv_cell), 0, hw - 1) * hw + clampi(int((p.x + half) * inv_cell), 0, hw - 1)
+			var ahead_full := (_cell_end[lc] - _cell_start[lc]) >= cell_cap if lc != own \
+					else (_cell_end[own] - _cell_start[own]) > cell_cap
+			if blocked or ahead_full:
+				desired = Vector2.ZERO
+		desired *= speed[i]
+		var v := vel[i].lerp(desired, minf(1.0, h * 3.0))
 
 		# Don't keep walking into the zombie in front: drop the part of our
 		# velocity that points against the separation push. This is what
@@ -290,19 +428,20 @@ func _simulate(dt: float) -> void:
 			var dist := sqrt(maxf(d2, 0.0001))
 			push -= to_p * ((0.9 - dist) / dist) * 0.8
 
-		var np := p + v * h + push * 0.6
-		if flow.is_blocked(np):
+		var np := p + v * h + push * 0.8
+		if flow.move_blocked(p, np):
 			var nx := Vector2(np.x, p.y)
 			var ny := Vector2(p.x, np.y)
-			if not flow.is_blocked(nx):
+			if not flow.move_blocked(p, nx):
 				np = nx
-			elif not flow.is_blocked(ny):
+			elif not flow.move_blocked(p, ny):
 				np = ny
 			else:
 				np = p
 		np.x = clampf(np.x, -half + 0.5, half - 0.5)
 		np.y = clampf(np.y, -half + 0.5, half - 0.5)
 		pos[i] = np
+		ypos[i] = lerpf(ypos[i], flow.height_at(np), minf(1.0, h * 10.0))
 		vel[i] = v
 		var spd := v.length()
 		if spd > 0.05:
@@ -345,62 +484,90 @@ func _update_tiers() -> void:
 			var o := mid_n * STRIDE
 			_mid_buf[o] = s
 			_mid_buf[o + 3] = p.x
+			_mid_buf[o + 7] = ypos[i]
 			_mid_buf[o + 5] = s
 			_mid_buf[o + 10] = s
 			_mid_buf[o + 11] = p.y
-			_mid_buf[o + 12] = floorf(phase[i] * ImpostorBaker.FRAMES)
+			_mid_buf[o + 12] = floorf(phase[i] * SpriteBaker.FRAMES)
 			_mid_buf[o + 13] = yaw[i]
+			_mid_buf[o + 14] = variant[i]
 			mid_n += 1
 		else:
 			tier[i] = TIER_FAR
 			var o := far_n * STRIDE
 			_far_buf[o] = s
 			_far_buf[o + 3] = p.x
+			_far_buf[o + 7] = ypos[i]
 			_far_buf[o + 5] = s
 			_far_buf[o + 10] = s
 			_far_buf[o + 11] = p.y
 			_far_buf[o + 12] = float(i % 97) / 97.0
 			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
+			_far_buf[o + 14] = variant[i]
 			far_n += 1
 
 	# Closest near_cap candidates get a 3D body; the overflow becomes sprites.
 	_near_keys.sort()
 	var used := mini(_near_keys.size(), near_cap)
+	for k in used:
+		_near_stamp[_near_keys[k] & INDEX_MASK] = _frame
+	# free pool slots whose zombie left the 3D range
+	for slot in _slot_agent.size():
+		var a := _slot_agent[slot]
+		if a == -1:
+			continue
+		if a >= n or _near_stamp[a] != _frame:
+			_slot_agent[slot] = -1
+			if a < n:
+				_agent_slot[a] = -1
+			_near_pool[slot].visible = false
+	var free_slot := 0
 	for k in _near_keys.size():
 		var i := _near_keys[k] & INDEX_MASK
 		var p := pos[i]
 		var s := scale_v[i]
 		if k < used:
 			tier[i] = TIER_NEAR
-			var m := _near_pool[k]
-			m.visible = true
-			m.transform = Transform3D(Basis(Vector3.UP, yaw[i]).scaled(Vector3(s, s, s)), Vector3(p.x, 0.0, p.y))
-			m.set_pose(phase[i])
+			var slot := _agent_slot[i]
+			if slot == -1:
+				while _slot_agent[free_slot] != -1:
+					free_slot += 1
+				slot = free_slot
+				_slot_agent[slot] = i
+				_agent_slot[i] = slot
+				if roster and variant[i] < roster.appearance_count():
+					_near_pool[slot].set_appearance(roster, variant[i])
+				_near_pool[slot].set_body_scale(s)
+				_near_pool[slot].visible = true
+			var m := _near_pool[slot]
+			m.transform = Transform3D(Basis(Vector3.UP, yaw[i]), Vector3(p.x, ypos[i], p.y))
+			m.set_walk_phase(phase[i])
 		elif atlas:
 			tier[i] = TIER_MID
 			var o := mid_n * STRIDE
 			_mid_buf[o] = s
 			_mid_buf[o + 3] = p.x
+			_mid_buf[o + 7] = ypos[i]
 			_mid_buf[o + 5] = s
 			_mid_buf[o + 10] = s
 			_mid_buf[o + 11] = p.y
-			_mid_buf[o + 12] = floorf(phase[i] * ImpostorBaker.FRAMES)
+			_mid_buf[o + 12] = floorf(phase[i] * SpriteBaker.FRAMES)
 			_mid_buf[o + 13] = yaw[i]
+			_mid_buf[o + 14] = variant[i]
 			mid_n += 1
 		else:
 			tier[i] = TIER_FAR
 			var o := far_n * STRIDE
 			_far_buf[o] = s
 			_far_buf[o + 3] = p.x
+			_far_buf[o + 7] = ypos[i]
 			_far_buf[o + 5] = s
 			_far_buf[o + 10] = s
 			_far_buf[o + 11] = p.y
 			_far_buf[o + 12] = float(i % 97) / 97.0
 			_far_buf[o + 13] = float(i % 7) / 7.0 * 0.6
+			_far_buf[o + 14] = variant[i]
 			far_n += 1
-	for k in range(used, _near_used):
-		_near_pool[k].visible = false
-	_near_used = used
 
 	RenderingServer.multimesh_set_buffer(_mid_mm.get_rid(), _mid_buf)
 	_mid_mm.visible_instance_count = mid_n
@@ -411,7 +578,7 @@ func _update_tiers() -> void:
 	stats.far = far_n
 
 
-func _on_baked(tex: Texture2D) -> void:
+func _on_baked(tex: Texture2DArray) -> void:
 	if tex == null:
 		stats.atlas = "unavailable (only 3D zombies are drawn)"
 		return
@@ -430,19 +597,22 @@ func _build_render() -> void:
 	_debug_overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_debug_overlay.albedo_color = Color(1.0, 0.15, 0.1, 0.6)
 
+	_slot_agent.resize(MAX_NEAR)
+	_slot_agent.fill(-1)
 	for i in MAX_NEAR:
-		var m := ZombieModel.new()
-		m.visible = false
-		add_child(m)
-		_near_pool.append(m)
+		var z := ZOMBIE_SCENE.instantiate() as Zombie
+		z.visible = false
+		add_child(z)
+		_near_pool.append(z)
 
 	var quad := QuadMesh.new()
-	quad.size = Vector2(ImpostorBaker.WORLD_SIZE, ImpostorBaker.WORLD_SIZE)
-	quad.center_offset = Vector3(0, ImpostorBaker.WORLD_SIZE * 0.5, 0)
+	quad.size = Vector2(SpriteBaker.WORLD_SIZE, SpriteBaker.WORLD_SIZE)
+	quad.center_offset = Vector3(0, SpriteBaker.WORLD_SIZE * 0.5, 0)
 	_billboard_mat = ShaderMaterial.new()
 	_billboard_mat.shader = load("res://shaders/zombie_billboard.gdshader")
-	_billboard_mat.set_shader_parameter("frames", float(ImpostorBaker.FRAMES))
-	_billboard_mat.set_shader_parameter("directions", float(ImpostorBaker.DIRECTIONS))
+	_billboard_mat.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
+	_billboard_mat.set_shader_parameter("directions", float(SpriteBaker.DIRECTIONS))
+	_billboard_mat.set_shader_parameter("atlas_rows", float(SpriteBaker.ROWS))
 	_mid_mm = _make_multimesh(quad, MAX_ZOMBIES)
 	_make_instance(_mid_mm, _billboard_mat)
 	_mid_buf.resize(MAX_ZOMBIES * STRIDE)
@@ -450,11 +620,11 @@ func _build_render() -> void:
 	var tri := _make_triangle_mesh()
 	_far_mat = ShaderMaterial.new()
 	_far_mat.shader = load("res://shaders/zombie_far.gdshader")
-	_far_mat.set_shader_parameter("frames", float(ImpostorBaker.FRAMES))
-	_far_mat.set_shader_parameter("atlas_rows", float(ImpostorBaker.ROWS))
-	_far_mat.set_shader_parameter("pose_row", float(ImpostorBaker.FAR_POSE_ROW))
-	_far_mat.set_shader_parameter("pose_count", float(ImpostorBaker.FAR_POSES))
-	_far_mat.set_shader_parameter("sprite_size", ImpostorBaker.WORLD_SIZE)
+	_far_mat.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
+	_far_mat.set_shader_parameter("atlas_rows", float(SpriteBaker.ROWS))
+	_far_mat.set_shader_parameter("pose_row", float(SpriteBaker.FAR_POSE_ROW))
+	_far_mat.set_shader_parameter("pose_count", float(SpriteBaker.FAR_POSES))
+	_far_mat.set_shader_parameter("sprite_size", SpriteBaker.WORLD_SIZE)
 	_far_mat.set_shader_parameter("grow_start", mid_radius)
 	_far_mm = _make_multimesh(tri, MAX_ZOMBIES)
 	_far_inst = _make_instance(_far_mm, _far_mat)
@@ -498,7 +668,7 @@ func _make_instance(mm: MultiMesh, mat: Material) -> MultiMeshInstance3D:
 ## One triangle big enough to hold a whole sprite cell: at half its height it
 ## is exactly one cell wide, so the zombie image fits in the bottom half.
 func _make_triangle_mesh() -> ArrayMesh:
-	var w := ImpostorBaker.WORLD_SIZE
+	var w := SpriteBaker.WORLD_SIZE
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([
@@ -535,6 +705,7 @@ func _fill_filler(mm: MultiMesh) -> void:
 			buf[o + 11] = p.y
 			buf[o + 12] = _rng.randf()
 			buf[o + 13] = _rng.randf() * 0.6
+			buf[o + 14] = roster.pick(_rng) if roster else 0
 			placed += 1
 	RenderingServer.multimesh_set_buffer(mm.get_rid(), buf)
 	mm.visible_instance_count = -1

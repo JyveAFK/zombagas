@@ -113,6 +113,87 @@ func _ensure_environment() -> void:
 		add_child(SceneDefaults.make_sun())
 
 
+## A raised terrace across the route to the objective, with a staircase on
+## its front and a ramp on its east end, to test the horde on uneven ground.
+## The horde finds heights by raycasting the collision, so nothing here is
+## special-cased: any level geometry on collision layer 1 works the same.
+## Returns the footprint to keep the random boxes clear of.
+func _build_terrace() -> Array[Rect2]:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.42, 0.4, 0.37)
+	mat.roughness = 0.9
+	var top := 3.0
+	# terrace block: x -35..35, z -37..-19
+	_add_box(Vector3(0, top * 0.5, -28), Vector3(70, top, 18), mat, true)
+	# staircase down the front, centred, 10 m wide, 9 m run
+	_add_slope(Vector3(0, 0, -10), Vector3(0, top, -19), 10.0, mat, 10)
+	# ramp off the east end, 8 m wide, 15 m run
+	_add_slope(Vector3(50, 0, -28), Vector3(35, top, -28), 8.0, mat, 0)
+	return [Rect2(-35, -37, 70, 18), Rect2(-5, -19, 10, 9), Rect2(35, -32, 15, 8)]
+
+
+func _add_box(center: Vector3, size: Vector3, mat: Material, collide: bool) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mesh.material = mat
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	if not collide:
+		mi.position = center
+		add_child(mi)
+		return
+	var body := StaticBody3D.new()
+	body.position = center
+	body.add_child(mi)
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var col := CollisionShape3D.new()
+	col.shape = shape
+	body.add_child(col)
+	add_child(body)
+
+
+## A walkable slope from `low` (on the ground) to `high`. Collision is always
+## a smooth ramp so the player and the horde move up it evenly; with
+## `steps` > 0 it is drawn as a staircase over that ramp.
+func _add_slope(low: Vector3, high: Vector3, width: float, mat: Material, steps: int) -> void:
+	var run := high - low
+	var length := run.length()
+	var basis := Basis.looking_at(run.normalized(), Vector3.UP)
+	var thickness := 0.4
+	var body := StaticBody3D.new()
+	body.transform = Transform3D(basis, (low + high) * 0.5 - basis.y * thickness * 0.5)
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(width, thickness, length)
+	var col := CollisionShape3D.new()
+	col.shape = shape
+	body.add_child(col)
+	if steps == 0:
+		var mesh := BoxMesh.new()
+		mesh.size = shape.size
+		mesh.material = mat
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		body.add_child(mi)
+	add_child(body)
+	if steps > 0:
+		var flat := Vector3(run.x, 0, run.z)
+		var dir := flat.normalized()
+		var depth := flat.length() / steps
+		var side := Vector3.UP.cross(dir).normalized()
+		for k in steps:
+			var step_top := high.y * float(k + 1) / steps
+			var mid := low + dir * depth * (k + 0.5)
+			var size := Vector3(width, step_top, depth)
+			var mesh := BoxMesh.new()
+			mesh.size = size
+			mesh.material = mat
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh
+			mi.transform = Transform3D(Basis(side, Vector3.UP, dir), Vector3(mid.x, step_top * 0.5, mid.z))
+			add_child(mi)
+
+
 ## Ground, scattered boxes for the horde to flow around, and the objective
 ## beacon. Returns the boxes' XZ footprints for the flow field.
 func _build_level() -> Array[Rect2]:
@@ -140,6 +221,7 @@ func _build_level() -> Array[Rect2]:
 	ground.add_child(ground_col)
 	add_child(ground)
 
+	var reserved := _build_terrace()
 	var rects: Array[Rect2] = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1337
@@ -157,6 +239,9 @@ func _build_level() -> Array[Rect2]:
 		if r.grow(6.0).has_point(start_xz) or r.grow(6.0).has_point(goal_xz):
 			continue
 		var clear := true
+		for other in reserved:
+			if other.grow(3.0).intersects(r):
+				clear = false
 		for other in rects:
 			if other.grow(3.0).intersects(r):
 				clear = false

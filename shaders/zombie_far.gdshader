@@ -10,11 +10,13 @@
 // Per-instance data (INSTANCE_CUSTOM):
 //   r = 0..1, picks the pose variant and the sway phase
 //   g = sway speed jitter
+//   b = model variant (texture array layer)
 // The instance transform is translation + uniform scale only.
 shader_type spatial;
 render_mode unshaded, cull_disabled, shadows_disabled;
 
-uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
+// One layer per zombie variant (see zombies/sprite_baker.gd).
+uniform sampler2DArray atlas : source_color, filter_linear_mipmap, repeat_disable;
 uniform float frames = 8.0;      // atlas columns
 uniform float atlas_rows = 9.0;  // walk directions + 1 far-pose row
 uniform float pose_row = 8.0;
@@ -37,12 +39,14 @@ uniform bool debug_tint = false;
 uniform vec3 debug_color : source_color = vec3(0.2, 0.5, 1.0);
 
 varying vec2 cell_uv;
-varying float pose;
+varying flat float pose;
+varying flat float layer;
 
 void vertex() {
 	// Where this vertex sits inside the sprite cell (0..1 inside the image).
 	cell_uv = vec2(VERTEX.x / sprite_size + 0.5, 1.0 - VERTEX.y / sprite_size);
 	pose = floor(INSTANCE_CUSTOM.r * pose_count);
+	layer = INSTANCE_CUSTOM.b;
 
 	vec3 inst = MODEL_MATRIX[3].xyz;
 	vec3 offset = vec3(0.0);
@@ -74,7 +78,7 @@ void fragment() {
 		discard;
 	}
 	vec2 uv = (vec2(pose, pose_row) + cell_uv * 0.98 + 0.01) / vec2(frames, atlas_rows);
-	vec4 c = texture(atlas, uv);
+	vec4 c = texture(atlas, vec3(uv, layer));
 	ALBEDO = debug_tint ? mix(c.rgb, debug_color, 0.7) : c.rgb * tint;
 	ALPHA = c.a;
 	ALPHA_SCISSOR_THRESHOLD = 0.5;

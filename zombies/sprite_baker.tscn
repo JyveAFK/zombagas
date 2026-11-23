@@ -1,0 +1,40 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://zombies/sprite_baker.gd" id="1_3ajel"]
+[ext_resource type="PackedScene" path="res://zombies/zombie.tscn" id="2_recfa"]
+[ext_resource type="Script" path="res://zombies/zombie.gd" id="3_k7ywu"]
+
+[sub_resource type="Environment" id="Environment_t3tl3"]
+ambient_light_source = 2
+ambient_light_color = Color(0.6, 0.6, 0.65, 1)
+ambient_light_energy = 0.6
+
+[node name="SpriteBaker" type="Node" unique_id=747480632]
+script = ExtResource("1_3ajel")
+
+[node name="SubViewport" type="SubViewport" parent="." unique_id=1988237554]
+own_world_3d = true
+transparent_bg = true
+msaa_3d = 2
+size = Vector2i(128, 128)
+render_target_update_mode = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="SubViewport" unique_id=79495527]
+environment = SubResource("Environment_t3tl3")
+
+[node name="Sun" type="DirectionalLight3D" parent="SubViewport" unique_id=1279330459]
+transform = Transform3D(0.8660254, 0.3213938, -0.38302222, 0, 0.76604444, 0.6427876, 0.5, -0.55667037, 0.66341394, 0, 0, 0)
+light_color = Color(1, 0.85, 0.7, 1)
+
+[node name="Camera3D" type="Camera3D" parent="SubViewport" unique_id=842083986]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 5)
+projection = 1
+current = true
+size = 2.0
+near = 0.1
+far = 20.0
+
+[node name="Zombie" type="CharacterBody3D" parent="SubViewport" unique_id=1456812402 instance=ExtResource("2_recfa")]
+collision_layer = 2
+collision_mask = 0
+script = ExtResource("3_k7ywu")

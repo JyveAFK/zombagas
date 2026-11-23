@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="ZombieRoster" format=3]
+
+[ext_resource type="Material" path="res://zombies/materials/polygon_zombie_texture_01_a.tres" id="1_1cdnh"]
+[ext_resource type="Material" path="res://zombies/materials/polygon_zombie_texture_01_b.tres" id="2_2hcat"]
+[ext_resource type="Material" path="res://zombies/materials/polygon_zombie_texture_01_c.tres" id="3_u5vqd"]
+[ext_resource type="Script" path="res://zombies/zombie_roster.gd" id="4_da2eb"]
+[ext_resource type="Script" path="res://zombies/zombie_variant.gd" id="5_5quy4"]
+[ext_resource type="Resource" path="res://zombies/variants/sk_zombie_biker_male_01.tres" id="6_qoa22"]
+
+[resource]
+script = ExtResource("4_da2eb")
+variants = Array[ExtResource("5_5quy4")]([ExtResource("6_qoa22")])
+materials = Array[Material]([ExtResource("1_1cdnh"), ExtResource("2_2hcat"), ExtResource("3_u5vqd")])
