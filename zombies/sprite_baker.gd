@@ -13,13 +13,17 @@ extends Node
 ## the same clothing colours as the 3D zombies: 0 is empty, and
 ## GROUP_ALPHA + group * GROUP_ALPHA_STEP is solid with that group (DXT5
 ## keeps alpha far more exactly than colour, so the groups survive
-## compression). Each sheet is COLS x ROWS cells of CELL_W x CELL_H pixels:
+## compression). Each sheet is COLS x ROWS cells, each intCellHeight pixels
+## tall and cell_width() wide (2:3, width:height):
 ##   row 0: front walk cycle (FRAMES cells), side view, rear view
 ##   row 1: off-angle walk cycle (FRAMES cells), FAR_POSES reaching poses
 ## The off-angle and side views are mirrored in the shader for the other side.
 ##
 ## Run this scene on its own (F6 in the editor) to bake and save to
-## BAKED_PATH; do that whenever you add or change a model. If no saved bake
+## BAKED_PATH; do that whenever you add or change a model, or change the
+## Sprite size settings on this node in the Inspector (resolution and in-game
+## scale). Those settings are saved in the bake, and the horde sizes its
+## billboards and far triangles from it. If no saved bake
 ## matches the roster, the horde bakes in memory at startup instead.
 ##
 ## While it works, the Status overlay (a CanvasLayer in the scene, so its look
@@ -37,11 +41,12 @@ const ROWS := 2
 const SIDE_CELL := Vector2i(FRAMES, 0)
 const REAR_CELL := Vector2i(FRAMES + 1, 0)
 const FAR_POSE_CELL := Vector2i(FRAMES, 1)
-const CELL_W := 64
-const CELL_H := 96
-## Metres covered by one cell. The billboards use the same size.
-const WORLD_H := 2.0
-const WORLD_W := WORLD_H * CELL_W / CELL_H
+## Cell shape, width / height. The camera frames CAPTURE_H metres of height
+## and CAPTURE_H * CELL_ASPECT of width; fltSpriteScale only changes the size
+## the sprites are drawn in game.
+const CELL_ASPECT := 2.0 / 3.0
+const CAPTURE_H := 2.0
+const DEFAULT_CELL_HEIGHT := 96
 ## How far (radians) the off-angle view is turned from facing the camera.
 const OFF_ANGLE := 0.6
 ## Small turns either side of facing the camera, so reaching arms aren't
@@ -53,6 +58,18 @@ const BAKED_PATH := "res://zombies/baked/zombie_sprites.res"
 const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
+
+@export_group("Sprite size")
+## Pixels per sprite cell, top to bottom. The width follows at 2:3 (96 gives
+## 64 x 96). Higher is sharper up close but costs memory (each sheet is
+## 10 x 2 cells, per model, colour and normals).
+@export_range(32, 512, 1, "suffix:px") var intCellHeight := DEFAULT_CELL_HEIGHT
+## How big the sprites are drawn in game, height and width together: 1 is the
+## same size as the 3D zombie, 1.1 is 10% bigger. Doesn't change the
+## pictures, only how large the billboards and far triangles are.
+@export_range(0.25, 4.0, 0.01) var fltSpriteScale := 1.0
+
+@export_group("")
 ## Compress the sheets to S3TC: colour as DXT5, normals as DXT1.
 @export var bolCompress := true
 ## Close the window as soon as a stand-alone bake has been saved.
@@ -69,11 +86,17 @@ var _nodPreview: TextureRect
 var _fltLastPrinted := -1.0
 
 
+var _intCellW := 64
+var _intCellH := DEFAULT_CELL_HEIGHT
+
+
 func _ready() -> void:
-	nodViewport.size = Vector2i(CELL_W, CELL_H)
-	nodCamera.size = WORLD_H
+	_intCellH = intCellHeight
+	_intCellW = cell_width(intCellHeight)
+	nodViewport.size = Vector2i(_intCellW, _intCellH)
+	nodCamera.size = CAPTURE_H
 	nodCamera.keep_aspect = Camera3D.KEEP_HEIGHT
-	nodCamera.position = Vector3(0.0, WORLD_H * 0.5, 5.0)
+	nodCamera.position = Vector3(0.0, CAPTURE_H * 0.5, 5.0)
 	_setup_status()
 	if get_tree().current_scene == self:
 		# Run on its own: bake, save, then say so.
@@ -94,7 +117,13 @@ func _ready() -> void:
 			get_window().title = "Sprite baker: finished"
 
 
-## True if `bake_res` was made for this roster with the current layout.
+## Cell width in pixels for a cell intHeight pixels tall.
+static func cell_width(intHeight: int) -> int:
+	return maxi(roundi(intHeight * CELL_ASPECT), 1)
+
+
+## True if resBake was made for this roster with the current layout and the
+## Sprite size settings saved on sprite_baker.tscn.
 static func matches(resBake: SpriteBake, resRosterIn: ZombieRoster) -> bool:
 	if resBake == null or resRosterIn == null:
 		return false
@@ -102,7 +131,26 @@ static func matches(resBake: SpriteBake, resRosterIn: ZombieRoster) -> bool:
 	if resBake.resLayerArray.size() != intCount or resBake.resNormalLayerArray.size() != intCount or intCount == 0:
 		return false
 	var resImage := resBake.resLayerArray[0]
-	return resImage.get_width() == CELL_W * COLS and resImage.get_height() == CELL_H * ROWS
+	if resImage.get_width() != resBake.intCellWidth * COLS or resImage.get_height() != resBake.intCellHeight * ROWS:
+		return false
+	var dicSettings := scene_settings()
+	return resBake.intCellHeight == dicSettings.intCellHeight \
+			and is_equal_approx(resBake.fltSpriteHeight, CAPTURE_H * dicSettings.fltSpriteScale)
+
+
+## The Sprite size settings saved on sprite_baker.tscn (or the defaults),
+## read without instancing the scene.
+static func scene_settings() -> Dictionary:
+	var dicSettings := {"intCellHeight": DEFAULT_CELL_HEIGHT, "fltSpriteScale": 1.0}
+	var resScene := load("res://zombies/sprite_baker.tscn") as PackedScene
+	if resScene == null:
+		return dicSettings
+	var objState := resScene.get_state()
+	for intProperty in objState.get_node_property_count(0):
+		var strName := objState.get_node_property_name(0, intProperty)
+		if dicSettings.has(strName):
+			dicSettings[strName] = objState.get_node_property_value(0, intProperty)
+	return dicSettings
 
 
 ## Photograph every model. Returns null when nothing can be rendered
@@ -120,6 +168,10 @@ func bake() -> SpriteBake:
 	_resBakeMaterial = ShaderMaterial.new()
 	_resBakeMaterial.shader = BAKE_SHADER
 	var resResult := SpriteBake.new()
+	resResult.intCellWidth = _intCellW
+	resResult.intCellHeight = _intCellH
+	resResult.fltSpriteHeight = CAPTURE_H * fltSpriteScale
+	resResult.fltSpriteWidth = resResult.fltSpriteHeight * _intCellW / _intCellH
 	var intModelCount := resRoster.appearance_count()
 	_set_status("Starting sprite bake: %d model(s) ..." % intModelCount, 0.0)
 	await RenderingServer.frame_post_draw
@@ -135,8 +187,8 @@ func bake() -> SpriteBake:
 		nodZombie.set_body_scale(1.0)
 		_copy_material_params(resRoster.material_of(intModel))
 		nodZombie.nodBody.material_override = _resBakeMaterial
-		var resAlbedo := Image.create(CELL_W * COLS, CELL_H * ROWS, false, Image.FORMAT_RGBA8)
-		var resNormal := Image.create(CELL_W * COLS, CELL_H * ROWS, false, Image.FORMAT_RGBA8)
+		var resAlbedo := Image.create(_intCellW * COLS, _intCellH * ROWS, false, Image.FORMAT_RGBA8)
+		var resNormal := Image.create(_intCellW * COLS, _intCellH * ROWS, false, Image.FORMAT_RGBA8)
 		var objShotArray := []  # [cell, rotation, animation, t01, label]
 		for intFrame in FRAMES:
 			var fltT := float(intFrame) / FRAMES
@@ -229,9 +281,9 @@ func _copy_material_params(resMaterial: Material) -> void:
 func _calibrate() -> bool:
 	var nodCard := MeshInstance3D.new()
 	var resQuad := QuadMesh.new()
-	resQuad.size = Vector2(WORLD_W * 2.0, WORLD_H * 2.0)
+	resQuad.size = Vector2(CAPTURE_H * 2.0, CAPTURE_H * 2.0)
 	nodCard.mesh = resQuad
-	nodCard.position = Vector3(0.0, WORLD_H * 0.5, 0.0)
+	nodCard.position = Vector3(0.0, CAPTURE_H * 0.5, 0.0)
 	nodCard.material_override = _resBakeMaterial
 	nodViewport.add_child(nodCard)
 	nodZombie.visible = false
@@ -244,7 +296,7 @@ func _calibrate() -> bool:
 	nodZombie.visible = true
 	if resImage == null or resImage.is_empty():
 		return false
-	var vc2Centre := Vector2i(floori(CELL_W * 0.5), floori(CELL_H * 0.5))
+	var vc2Centre := Vector2i(floori(_intCellW * 0.5), floori(_intCellH * 0.5))
 	var fltRed := resImage.get_pixel(vc2Centre.x, vc2Centre.y).r
 	_resBakeMaterial.set_shader_parameter("output_to_srgb", absf(fltRed - 0.5) < 0.1)
 	return true
@@ -258,7 +310,7 @@ func _capture(resAtlas: Image, objCell: Vector2i) -> bool:
 	if resImage == null or resImage.is_empty():
 		return false
 	resImage.convert(Image.FORMAT_RGBA8)
-	resAtlas.blit_rect(resImage, Rect2i(0, 0, CELL_W, CELL_H), objCell * Vector2i(CELL_W, CELL_H))
+	resAtlas.blit_rect(resImage, Rect2i(0, 0, _intCellW, _intCellH), objCell * Vector2i(_intCellW, _intCellH))
 	return true
 
 
@@ -318,7 +370,7 @@ static func build_status_ui(nodBaker: Node, bolOwned: bool) -> void:
 	nodBar.custom_minimum_size = Vector2(520.0, 20.0)
 	var nodPreview := TextureRect.new()
 	nodPreview.name = "Preview"
-	nodPreview.custom_minimum_size = Vector2(CELL_W * 2.0, CELL_H * 2.0)
+	nodPreview.custom_minimum_size = Vector2(cell_width(DEFAULT_CELL_HEIGHT) * 2.0, DEFAULT_CELL_HEIGHT * 2.0)
 	nodPreview.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	nodPreview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	nodPreview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED

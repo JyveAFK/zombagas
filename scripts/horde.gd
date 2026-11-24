@@ -6,20 +6,18 @@ extends Node3D
 ## Each frame:
 ##   1. Simulate: follow the flow field (or wander if the player is far),
 ##      push apart from neighbours, slide along obstacles. Zombies beyond
-##      fltMidRadius only think every 4th frame, at 4x the timestep.
+##      fltThinkLessRadius only think every 4th frame, at 4x the timestep.
 ##   2. Pick a tier by distance from the camera:
 ##        near  -> full 3D zombie.tscn from a fixed pool (closest intNearCap)
 ##        mid   -> flipbook billboard, one MultiMesh
 ##        far   -> one triangle carrying a posed zombie image, top gently
 ##                 swaying, one MultiMesh
-##      plus FILLER_COUNT far triangles beyond the arena that are never simulated.
 ## All tiers share the same position, heading, walk phase, model and tint
 ## seed, so a zombie keeps its look and stride when it changes tier. Sprites
 ## come from SpriteBaker: one texture-array layer per model.
 
 const MAX_ZOMBIES := 4000
 const MAX_NEAR := 128
-const FILLER_COUNT := 3000
 ## Floats per MultiMesh instance: 12 for the 3x4 transform, 4 custom data.
 const STRIDE := 16
 const INDEX_BITS := 20
@@ -142,6 +140,10 @@ const TIER_FAR := 2
 ## Between fltMidRadius and fltMidRadius + this many metres a zombie is drawn
 ## as both billboard and far triangle, dithering from one to the other.
 @export var fltMidFadeBand := 4.0
+## Zombies further than this from the player only make decisions every 4th
+## frame (they keep walking smoothly in between). Separate from
+## fltMidRadius, so the CPU saving and the look can be tuned apart.
+@export var fltThinkLessRadius := 55.0
 @export_group("Behaviour")
 ## Idle zombies start chasing inside this radius of the player.
 @export var fltAggroRadius := 35.0
@@ -214,8 +216,8 @@ var _intAgentSlotArray := PackedInt32Array()
 var _intNearStampArray := PackedInt32Array()
 var _resMidMultiMesh: MultiMesh
 var _resFarMultiMesh: MultiMesh
+var _resQuad: QuadMesh
 var _nodFarInstance: MultiMeshInstance3D
-var _nodFillerInstance: MultiMeshInstance3D
 var _fltMidBufferArray := PackedFloat32Array()
 var _fltFarBufferArray := PackedFloat32Array()
 var _resBlobMultiMesh: MultiMesh
@@ -225,7 +227,6 @@ var _intMidCount := 0
 var _intFarCount := 0
 var _resBillboardMaterial: ShaderMaterial
 var _resFarMaterial: ShaderMaterial
-var _resFillerMaterial: ShaderMaterial
 var _resDebugOverlay: StandardMaterial3D
 var _bolAtlasReady := false
 
@@ -302,7 +303,7 @@ func _load_or_bake_sprites() -> void:
 			_on_baked(resSaved)
 			dicStats.atlas = "loaded"
 			return
-		push_warning("Saved zombie sprites don't match the roster; baking at startup. Run zombies/sprite_baker.tscn to fix.")
+		push_warning("Saved zombie sprites don't match the roster or the sprite size settings; baking at startup. Run zombies/sprite_baker.tscn to fix.")
 	var nodBaker := BAKER_SCENE.instantiate() as SpriteBaker
 	nodBaker.resRoster = resRoster
 	add_child(nodBaker)
@@ -393,7 +394,6 @@ func set_debug_tint(bolOn: bool) -> void:
 	bolDebugTint = bolOn
 	_resBillboardMaterial.set_shader_parameter("debug_tint", bolOn)
 	_resFarMaterial.set_shader_parameter("debug_tint", bolOn)
-	_resFillerMaterial.set_shader_parameter("debug_tint", bolOn)
 	for nodZombie in _nodNearPoolArray:
 		nodZombie.set_debug_overlay(_resDebugOverlay if bolOn else null)
 
@@ -463,7 +463,7 @@ func _simulate(fltDelta: float) -> void:
 	var fltAggroSq := fltAggroRadius * fltAggroRadius
 	var fltLose := fltAggroRadius * 1.6
 	var fltLoseSq := fltLose * fltLose
-	var fltMidSq := fltMidRadius * fltMidRadius
+	var fltThinkLessSq := fltThinkLessRadius * fltThinkLessRadius
 	var fltFaceSq := fltFacePlayerRadius * fltFacePlayerRadius
 	# flow field grid, for the coasting zombies below
 	var vc2FlowOrigin := objFlow.vc2Origin
@@ -512,7 +512,7 @@ func _simulate(fltDelta: float) -> void:
 
 		# Behaviour is tiered by distance from the player, like rendering:
 		#   close (< fltCrowdSpaceRadius): every frame, full spacing and queueing
-		#   mid   (< fltMidRadius): every other frame, cheap spacing (own cell,
+		#   mid   (< fltThinkLessRadius): every other frame, cheap spacing (own cell,
 		#         3 neighbours), head for the player
 		#   far:  a quarter per frame, no spacing, head for the player
 		# Only the decisions are staggered: on the frames in between, a zombie
@@ -523,7 +523,7 @@ func _simulate(fltDelta: float) -> void:
 		var fltStep := fltDelta
 		var intMaxNeighbours := MAX_NEIGHBOURS
 		var bolThink := true
-		if fltDistSq > fltMidSq:
+		if fltDistSq > fltThinkLessSq:
 			bolThink = (intIndex & 3) == intSlice4
 			fltStep = fltDelta * 4.0
 			intMaxNeighbours = 0
@@ -1164,11 +1164,11 @@ func _on_baked(resResult: SpriteBake) -> void:
 	if resAlbedo == null or resNormal == null:
 		dicStats.atlas = "unavailable (only 3D zombies are drawn)"
 		return
-	for resMaterial in [_resBillboardMaterial, _resFarMaterial, _resFillerMaterial]:
+	_apply_sprite_size(resResult.fltSpriteWidth, resResult.fltSpriteHeight)
+	for resMaterial in [_resBillboardMaterial, _resFarMaterial]:
 		resMaterial.set_shader_parameter("albedo_atlas", resAlbedo)
 		resMaterial.set_shader_parameter("normal_atlas", resNormal)
 	_nodFarInstance.visible = true
-	_nodFillerInstance.visible = true
 	_bolAtlasReady = true
 	dicStats.atlas = "ready"
 
@@ -1187,9 +1187,7 @@ func _build_render() -> void:
 		add_child(nodZombie)
 		_nodNearPoolArray.append(nodZombie)
 
-	var resQuad := QuadMesh.new()
-	resQuad.size = Vector2(SpriteBaker.WORLD_W, SpriteBaker.WORLD_H)
-	resQuad.center_offset = Vector3(0, SpriteBaker.WORLD_H * 0.5, 0)
+	_resQuad = QuadMesh.new()
 	_resBillboardMaterial = ShaderMaterial.new()
 	_resBillboardMaterial.shader = load("res://shaders/zombie_billboard.gdshader")
 	_resBillboardMaterial.set_shader_parameter("frames", float(SpriteBaker.FRAMES))
@@ -1197,11 +1195,10 @@ func _build_render() -> void:
 	_resBillboardMaterial.set_shader_parameter("rows", float(SpriteBaker.ROWS))
 	_resBillboardMaterial.set_shader_parameter("lying_cell", Vector2(SpriteBaker.FAR_POSE_CELL))
 	_copy_tint_params(_resBillboardMaterial)
-	_resMidMultiMesh = _make_multimesh(resQuad, MAX_ZOMBIES)
+	_resMidMultiMesh = _make_multimesh(_resQuad, MAX_ZOMBIES)
 	_make_instance(_resMidMultiMesh, _resBillboardMaterial)
 	_fltMidBufferArray.resize(MAX_ZOMBIES * STRIDE)
 
-	var resTriangle := _make_triangle_mesh()
 	_resFarMaterial = ShaderMaterial.new()
 	_resFarMaterial.shader = load("res://shaders/zombie_far.gdshader")
 	_resFarMaterial.set_shader_parameter("cols", float(SpriteBaker.COLS))
@@ -1209,13 +1206,13 @@ func _build_render() -> void:
 	_resFarMaterial.set_shader_parameter("pose_col", float(SpriteBaker.FAR_POSE_CELL.x))
 	_resFarMaterial.set_shader_parameter("pose_row", float(SpriteBaker.FAR_POSE_CELL.y))
 	_resFarMaterial.set_shader_parameter("pose_count", float(SpriteBaker.FAR_POSES))
-	_resFarMaterial.set_shader_parameter("sprite_width", SpriteBaker.WORLD_W)
-	_resFarMaterial.set_shader_parameter("sprite_height", SpriteBaker.WORLD_H)
 	_copy_tint_params(_resFarMaterial)
 	_resFarMaterial.set_shader_parameter("grow_start", fltMidRadius)
-	_resFarMultiMesh = _make_multimesh(resTriangle, MAX_ZOMBIES)
+	_resFarMultiMesh = _make_multimesh(ArrayMesh.new(), MAX_ZOMBIES)
 	_nodFarInstance = _make_instance(_resFarMultiMesh, _resFarMaterial)
 	_fltFarBufferArray.resize(MAX_ZOMBIES * STRIDE)
+	var resDefaultBake := SpriteBake.new()
+	_apply_sprite_size(resDefaultBake.fltSpriteWidth, resDefaultBake.fltSpriteHeight)
 
 	var resBlobPlane := PlaneMesh.new()
 	resBlobPlane.size = Vector2.ONE
@@ -1226,16 +1223,9 @@ func _build_render() -> void:
 	_make_instance(_resBlobMultiMesh, _resBlobMaterial)
 	_fltBlobBufferArray.resize(MAX_ZOMBIES * BLOB_STRIDE)
 
-	_resFillerMaterial = _resFarMaterial.duplicate() as ShaderMaterial
-	_resFillerMaterial.set_shader_parameter("drift", true)
-	_resFillerMaterial.set_shader_parameter("debug_color", Color(0.6, 0.3, 1.0))
-	var resFillerMultiMesh := _make_multimesh(resTriangle, FILLER_COUNT)
-	_nodFillerInstance = _make_instance(resFillerMultiMesh, _resFillerMaterial)
-	_fill_filler(resFillerMultiMesh)
-	# The far tiers show images from the baked atlas, so they appear once
+	# The far tier shows images from the baked atlas, so it appears once
 	# the bake finishes (a second or two after start).
 	_nodFarInstance.visible = false
-	_nodFillerInstance.visible = false
 
 
 ## Hand the ground grid (heights and slopes) to the blob shadow shader.
@@ -1280,49 +1270,27 @@ func _make_instance(resMultiMesh: MultiMesh, resMaterial: Material) -> MultiMesh
 	return nodInstance
 
 
+## Size the billboards and far triangles to the bake: each sprite cell covers
+## fltWidth x fltHeight metres in game.
+func _apply_sprite_size(fltWidth: float, fltHeight: float) -> void:
+	_resQuad.size = Vector2(fltWidth, fltHeight)
+	_resQuad.center_offset = Vector3(0, fltHeight * 0.5, 0)
+	_resFarMaterial.set_shader_parameter("sprite_width", fltWidth)
+	_resFarMaterial.set_shader_parameter("sprite_height", fltHeight)
+	_resFarMultiMesh.mesh = _make_triangle_mesh(fltWidth, fltHeight)
+
+
 ## One triangle big enough to hold a whole sprite cell: it is twice the
 ## cell's height, and at half its height still a little wider than the cell,
 ## so the zombie image fits in the bottom half.
-func _make_triangle_mesh() -> ArrayMesh:
-	var fltHalfWidth := SpriteBaker.WORLD_W * 1.05
+func _make_triangle_mesh(fltWidth: float, fltHeight: float) -> ArrayMesh:
+	var fltHalfWidth := fltWidth * 1.05
 	var objSurfaceArray := []
 	objSurfaceArray.resize(Mesh.ARRAY_MAX)
 	objSurfaceArray[Mesh.ARRAY_VERTEX] = PackedVector3Array([
-		Vector3(-fltHalfWidth, 0.0, 0.0), Vector3(fltHalfWidth, 0.0, 0.0), Vector3(0.0, 2.0 * SpriteBaker.WORLD_H, 0.0)])
+		Vector3(-fltHalfWidth, 0.0, 0.0), Vector3(fltHalfWidth, 0.0, 0.0), Vector3(0.0, 2.0 * fltHeight, 0.0)])
 	objSurfaceArray[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
 	var resMesh := ArrayMesh.new()
 	resMesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, objSurfaceArray)
 	return resMesh
 
-
-## Decorative crowd beyond the arena, in clumps. Written once, never simulated.
-func _fill_filler(resMultiMesh: MultiMesh) -> void:
-	var fltBufferArray := PackedFloat32Array()
-	fltBufferArray.resize(FILLER_COUNT * STRIDE)
-	var fltInner := fltArenaHalf * 1.5
-	var fltOuter := fltArenaHalf * 3.2
-	var intClumps := 60
-	var intPlaced := 0
-	while intPlaced < FILLER_COUNT:
-		var fltAngle := _objRng.randf() * TAU
-		var fltRadius := sqrt(_objRng.randf_range(fltInner * fltInner, fltOuter * fltOuter))
-		var vc2Centre := Vector2(cos(fltAngle), sin(fltAngle)) * fltRadius
-		var intMembers := mini(floori(float(FILLER_COUNT) / intClumps) + _objRng.randi_range(-20, 20), FILLER_COUNT - intPlaced)
-		for intMember in intMembers:
-			var vc2Pos := vc2Centre + Vector2(_objRng.randfn(0.0, 7.0), _objRng.randfn(0.0, 7.0))
-			if vc2Pos.length() < fltInner:
-				vc2Pos = vc2Pos.normalized() * fltInner
-			var fltScale := _objRng.randf_range(0.85, 1.15)
-			var intOffset := intPlaced * STRIDE
-			fltBufferArray[intOffset] = fltScale
-			fltBufferArray[intOffset + 3] = vc2Pos.x
-			fltBufferArray[intOffset + 5] = fltScale
-			fltBufferArray[intOffset + 10] = fltScale
-			fltBufferArray[intOffset + 11] = vc2Pos.y
-			fltBufferArray[intOffset + 12] = _objRng.randf()
-			fltBufferArray[intOffset + 13] = _objRng.randf() * 0.6
-			fltBufferArray[intOffset + 14] = resRoster.pick(_objRng) if resRoster else 0
-			fltBufferArray[intOffset + 15] = _objRng.randf()
-			intPlaced += 1
-	RenderingServer.multimesh_set_buffer(resMultiMesh.get_rid(), fltBufferArray)
-	resMultiMesh.visible_instance_count = -1

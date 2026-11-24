@@ -53,7 +53,7 @@ To add or change zombies:
 
 1. Drop models (`.fbx`, `.glb`, `.gltf` or `.blend`) in `zombies/models/` and textures (`.png`) in `zombies/textures/`.
 2. In the editor, open `tools/import_zombies.gd` and use File > Run. It writes one `ZombieVariant` per model in `zombies/variants/`, the body material and tint groups in `zombies/materials/`, and the roster `zombies/zombie_roster.tres`. From the command line: `godot --headless --path . -s res://tools/import_zombies_cli.gd` (add `-- --rebuild` to also regenerate the animations, `zombie.tscn` and `sprite_baker.tscn`).
-3. Open `zombies/sprite_baker.tscn` and press F6. It photographs every model and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. If the saved bake doesn't match the roster, the game bakes in memory at startup instead.
+3. Open `zombies/sprite_baker.tscn` and press F6. It photographs every model and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. If the saved bake doesn't match the roster or the baker's sprite size settings, the game bakes in memory at startup instead.
 
 The pieces:
 
@@ -64,7 +64,9 @@ The pieces:
 | `zombies/sprite_baker.tscn` | SubViewport with a transparent background and its own WorldEnvironment, an orthographic camera and one zombie, drawn unlit |
 | `zombies/zombie_roster.tres` | The list of models the horde picks from, and the shared body material |
 
-**Sprite bakes.** Each model gets two small sheets of 64 × 96 px cells (2 m tall):
+**Sprite size.** Select the SpriteBaker node in `sprite_baker.tscn` and, under Sprite size in the Inspector, set `intCellHeight` (pixels per cell, top to bottom; the width follows at 2:3, so 96 gives 64 × 96) and `fltSpriteScale` (how big the sprites are drawn in game, height and width together: 1 matches the 3D zombie, 1.1 is 10% bigger). Press F6 to re-bake. Both are saved in the bake, and the horde sizes its billboards and far triangles from it.
+
+**Sprite bakes.** Each model gets two small sheets of cells (64 × 96 px by default, covering 2 m of height):
 
 | Row | Cells |
 | --- | --- |
@@ -93,7 +95,7 @@ Open the folder in Godot 4.7 or later and press F5. Click the window to capture 
 | Esc | Release the mouse |
 | `=` / `-` | Add or remove 100 zombies |
 | `[` / `]` | Lower or raise the cap on full 3D zombies |
-| F2 | Colour zombies by tier: red 3D, yellow sprites, blue far triangles, purple filler |
+| F2 | Colour zombies by tier: red 3D, yellow sprites, blue far triangles |
 | V | Toggle vsync, to see uncapped FPS |
 | F3 | Hide the stats readout |
 
@@ -103,7 +105,7 @@ The readout at the top left shows FPS, how many zombies are in each tier, the fi
 
 Zombies are plain data in packed arrays (`scripts/horde.gd`), not nodes. Each zombie has a position, velocity, heading, speed and walk phase.
 
-**Movement.** A flow field (`scripts/flow_field.gd`) stores, for every 1 m cell of the arena, the direction toward the player around obstacles. It is rebuilt on a background thread when the player moves into a new cell, so a zombie only reads the cell under its feet and the cost doesn't grow with crowd size. Zombies push apart from neighbours with a spatial hash. The work is tiered by distance from the player: within 12 m zombies update every frame, check up to 8 neighbours and queue behind the zombie in front; mid-range zombies decide every other frame with a lighter check; far zombies just follow the field, a quarter of them deciding each frame. In between decisions every zombie keeps walking with its last velocity, so all of them move smoothly every frame. That keeps about 1 m of personal space near the player without the whole horde paying for it. Chasing zombies slow down over the last metre and stop 1.3 m from the player instead of piling in. In the crowd, a zombie with someone right in front walks on at that zombie's speed (so a queue moves as a whole and stands still when the front stands still), and won't step into a patch of ground that is fuller than its own. Pushing apart is done as a capped velocity, not a jump in position, and small overlaps in a settled crowd are left alone, so a crowd packed around a standing player stands still instead of twitching. Zombies also get shoved aside (again as a velocity) when the player pushes through, which slows the player down. `tests/judder_horde.gd` measures this: it surrounds a standing (or, with `-- --walk`, walking) player and reports how often nearby zombies reverse direction from one frame to the next. Zombies more than 35 m from the player mill around slowly, and some just stand, until you come close. Chasing zombies within 6 m turn to face the player even when they're stuck in the crowd.
+**Movement.** A flow field (`scripts/flow_field.gd`) stores, for every 1 m cell of the arena, the direction toward the player around obstacles. It is rebuilt on a background thread when the player moves into a new cell, so a zombie only reads the cell under its feet and the cost doesn't grow with crowd size. Zombies push apart from neighbours with a spatial hash. The work is tiered by distance from the player: within 12 m zombies update every frame, check up to 8 neighbours and queue behind the zombie in front; mid-range zombies decide every other frame with a lighter check; zombies beyond 55 m (`fltThinkLessRadius`, separate from the visual swap to triangles) just follow the field, a quarter of them deciding each frame. In between decisions every zombie keeps walking with its last velocity, so all of them move smoothly every frame. That keeps about 1 m of personal space near the player without the whole horde paying for it. Chasing zombies slow down over the last metre and stop 1.3 m from the player instead of piling in. In the crowd, a zombie with someone right in front walks on at that zombie's speed (so a queue moves as a whole and stands still when the front stands still), and won't step into a patch of ground that is fuller than its own. Pushing apart is done as a capped velocity, not a jump in position, and small overlaps in a settled crowd are left alone, so a crowd packed around a standing player stands still instead of twitching. Zombies also get shoved aside (again as a velocity) when the player pushes through, which slows the player down. `tests/judder_horde.gd` measures this: it surrounds a standing (or, with `-- --walk`, walking) player and reports how often nearby zombies reverse direction from one frame to the next. Zombies more than 35 m from the player mill around slowly, and some just stand, until you come close. Chasing zombies within 6 m turn to face the player even when they're stuck in the crowd.
 
 **Three render tiers by distance from the camera.**
 
@@ -114,13 +116,12 @@ Zombies are plain data in packed arrays (`scripts/horde.gd`), not nodes. Each zo
 | Near | under 9 m, closest 32 only | Full 3D `zombie.tscn` from a fixed pool, animation seeked to the zombie's walk phase |
 | Mid | 9 to 55 m | Billboards from a flipbook atlas (8 view angles × 8 walk frames), one MultiMesh, one draw call |
 | Far | beyond 55 m | One triangle each, carrying a posed zombie image (facing you, arms reaching) from the atlas. The triangle's tip drifts gently so they look idle but restless, and they grow slightly with distance so they still read in the fog. One MultiMesh |
-| Filler | outside the arena | 3,000 far triangles that are never simulated; they shuffle inward in the shader and loop |
 
 All tiers share the zombie's position, heading and walk phase, so a zombie keeps its stride when it changes tier. Zombies swap to 3D inside 9 m (`fltNearRadius`) but only back to billboards beyond 11 m (`fltNearExitRadius`), so zombies hovering at the edge don't flip back and forth. When more than 32 are in range, a zombie that already has a 3D body counts as 1.5 m closer (`fltNearCapMargin`), so two zombies at about the same distance don't trade the last body every frame. `tests/tier_flips_horde.gd` counts how often zombies get a new 3D body around a standing or walking player.
 
-**Tier changes fade.** There is no alpha blending: while a zombie changes tier it is drawn by both tiers, and a fine fixed screen pattern decides which of the two draws each pixel, moving from one to the other (`shaders/zombie_dither.gdshaderinc`). Depth stays correct and nothing needs sorting. A zombie entering or leaving the 3D range cross-fades between body and billboard over 0.25 s (`NEAR_FADE_TIME`); its pool slot stays in use until the fade-out ends. Between 55 and 59 m (`MID_FADE_BAND`) zombies fade from billboard to far triangle with distance.
+**Tier changes fade.** There is no alpha blending: while a zombie changes tier it is drawn by both tiers, and a fine fixed screen pattern decides which of the two draws each pixel, moving from one to the other (`shaders/zombie_dither.gdshaderinc`). Depth stays correct and nothing needs sorting. A zombie entering or leaving the 3D range cross-fades between body and billboard over 0.25 s (`fltNearFadeTime`); its pool slot stays in use until the fade-out ends. Between 55 and 59 m (`fltMidRadius` plus `fltMidFadeBand`) zombies fade from billboard to far triangle with distance.
 
-**Blob shadows.** Zombies cast no real shadows. Every simulated zombie, in every tier, has a soft dark disc under it instead, all in one MultiMesh (`shaders/zombie_blob.gdshader`), so near and far zombies look the same. The script only writes each disc's x and z; the shader looks up the ground height and slope there in a texture of the flow field's ground grid, so the disc lies flat on ramps and on each stair. Size is `BLOB_SIZE`; darkness and softness are uniforms on the shader. The filler crowd beyond the arena has none, since it's too far away for a disc to show.
+**Blob shadows.** Zombies cast no real shadows. Every simulated zombie, in every tier, has a soft dark disc under it instead, all in one MultiMesh (`shaders/zombie_blob.gdshader`), so near and far zombies look the same. The script only writes each disc's x and z; the shader looks up the ground height and slope there in a texture of the flow field's ground grid, so the disc lies flat on ramps and on each stair. Size is `BLOB_SIZE`; darkness and softness are uniforms on the shader.
 
 The sprites come from the saved bake described under [Zombie models and textures](#zombie-models-and-textures), one texture-array layer per look, so each sprite matches the 3D zombie it replaces.
 
@@ -171,7 +172,7 @@ tools/zombie_importer.gd    the importer itself
 tools/zombie_animations.gd  generates walk, idle and reach
 shaders/zombie_body.gdshader       3D zombies
 shaders/zombie_billboard.gdshader  mid sprites
-shaders/zombie_far.gdshader        far triangles and filler
+shaders/zombie_far.gdshader        far triangles
 shaders/zombie_blob.gdshader       blob shadows
 shaders/zombie_dither.gdshaderinc  dithered cross-fade between tiers
 shaders/zombie_bake.gdshader       used by the sprite baker

@@ -180,7 +180,7 @@ static func build_baker_scene() -> String:
 
 	var nodViewport := SubViewport.new()
 	nodViewport.name = "SubViewport"
-	nodViewport.size = Vector2i(SpriteBaker.CELL_W, SpriteBaker.CELL_H)
+	nodViewport.size = Vector2i(SpriteBaker.cell_width(SpriteBaker.DEFAULT_CELL_HEIGHT), SpriteBaker.DEFAULT_CELL_HEIGHT)
 	nodViewport.transparent_bg = true
 	nodViewport.own_world_3d = true
 	nodViewport.msaa_3d = Viewport.MSAA_4X
@@ -201,7 +201,7 @@ static func build_baker_scene() -> String:
 	var nodCamera := Camera3D.new()
 	nodCamera.name = "Camera3D"
 	nodCamera.projection = Camera3D.PROJECTION_ORTHOGONAL
-	nodCamera.size = SpriteBaker.WORLD_H
+	nodCamera.size = SpriteBaker.CAPTURE_H
 	nodCamera.near = 0.1
 	nodCamera.far = 20.0
 	nodCamera.position = Vector3(0, 1.0, 5.0)
