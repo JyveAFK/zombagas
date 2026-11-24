@@ -46,14 +46,10 @@ const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
 const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
 
 ## Dithered cross-fades between tiers (no alpha blending, see
-## shaders/zombie_dither.gdshaderinc): a zombie entering or leaving the 3D
-## range is drawn as both body and billboard for NEAR_FADE_TIME seconds, and
-## one between fltMidRadius and fltMidRadius + MID_FADE_BAND metres as both
-## billboard and far triangle. The sprite shaders get the share of pixels to
+## shaders/zombie_dither.gdshaderinc), timed by fltNearFadeTime and
+## fltMidFadeBand. The sprite shaders get the share of pixels to
 ## leave out in the fraction of the model index (custom data b), scaled by
 ## DROP_SCALE so it never reaches the next whole number.
-const NEAR_FADE_TIME := 0.25
-const MID_FADE_BAND := 4.0
 const DROP_SCALE := 0.998
 ## Blob shadows: a soft dark disc on the ground under every zombie, all in
 ## one MultiMesh. Zombies cast no real shadows.
@@ -109,9 +105,22 @@ const TIER_NEAR := 0
 const TIER_MID := 1
 const TIER_FAR := 2
 
+@export_group("Links")
+## The player the horde chases. main.gd fills this in if it's left empty.
+@export var nodPlayer: Node3D
+## The camera that picks the render tiers. Empty uses the player's camera.
+@export var nodCamera: Camera3D
+## Every box collision shape under this node blocks the zombies' paths
+## (main.tscn: Level/Obstacles). Read once at startup.
+@export var nodObstacles: Node3D
+
+@export_group("Crowd")
 @export var intInitialCount := 600
+## The zombies live in a square this many metres from the centre each way.
+@export var fltArenaHalf := 80.0
 ## The zombie models to spawn. Each zombie picks one at random.
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
+@export_group("Level of detail")
 ## A zombie that comes within this many metres of the camera swaps to a
 ## full 3D body...
 @export var fltNearRadius := 9.0
@@ -127,6 +136,13 @@ const TIER_FAR := 2
 @export var fltNearCapMargin := 1.5
 ## Beyond this a zombie is a far triangle instead of a flipbook sprite.
 @export var fltMidRadius := 55.0
+## A zombie entering or leaving the 3D range is drawn as both body and
+## billboard for this many seconds, dithering from one to the other.
+@export var fltNearFadeTime := 0.25
+## Between fltMidRadius and fltMidRadius + this many metres a zombie is drawn
+## as both billboard and far triangle, dithering from one to the other.
+@export var fltMidFadeBand := 4.0
+@export_group("Behaviour")
 ## Idle zombies start chasing inside this radius of the player.
 @export var fltAggroRadius := 35.0
 ## Personal space between zombies. Zombies within fltCrowdSpaceRadius of the
@@ -141,11 +157,10 @@ const TIER_FAR := 2
 ## Chasing zombies within this distance turn to face the player, even when
 ## they are stuck in the crowd or being shoved sideways.
 @export var fltFacePlayerRadius := 6.0
+@export_group("")
 
-var fltArenaHalf := 80.0
+## Obstacle footprints for the flow field; nodObstacles adds to these.
 var objObstacleArray: Array[Rect2] = []
-var nodPlayer: Node3D
-var nodCamera: Camera3D
 var bolDebugTint := false
 
 var intCount := 0
@@ -221,6 +236,9 @@ func _ready() -> void:
 	# opts out (otherwise they would lag a tick behind and smear).
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_objRng.seed = 4242
+	if nodCamera == null and nodPlayer != null:
+		nodCamera = nodPlayer.get("nodCamera") as Camera3D
+	objObstacleArray.append_array(box_footprints(nodObstacles))
 	objFlow = FlowField.new(fltArenaHalf, 1.0)
 	for objRect in objObstacleArray:
 		objFlow.block_rect(objRect.grow(0.4))
@@ -245,6 +263,35 @@ func _bake_terrain() -> void:
 	_update_blob_ground()
 	for intIndex in intCount:
 		fltHeightArray[intIndex] = objFlow.height_at(vc2PosArray[intIndex])
+
+
+## The XZ footprints of every box collision shape under nodRoot, in world
+## space, for the flow field.
+static func box_footprints(nodRoot: Node) -> Array[Rect2]:
+	var objRectArray: Array[Rect2] = []
+	if nodRoot == null:
+		return objRectArray
+	for nodChild in nodRoot.find_children("*", "CollisionShape3D", true, false):
+		var nodShape := nodChild as CollisionShape3D
+		var resBox := nodShape.shape as BoxShape3D
+		if resBox == null or nodShape.disabled:
+			continue
+		var trnShape := nodShape.global_transform
+		var vc3Half := resBox.size * 0.5
+		var objRect := Rect2()
+		for intCorner in 8:
+			var vc3Local := Vector3(
+					vc3Half.x if intCorner & 1 else -vc3Half.x,
+					vc3Half.y if intCorner & 2 else -vc3Half.y,
+					vc3Half.z if intCorner & 4 else -vc3Half.z)
+			var vc3World := trnShape * vc3Local
+			var vc2Point := Vector2(vc3World.x, vc3World.z)
+			if intCorner == 0:
+				objRect = Rect2(vc2Point, Vector2.ZERO)
+			else:
+				objRect = objRect.expand(vc2Point)
+		objRectArray.append(objRect)
+	return objRectArray
 
 
 ## Use the saved bake if it matches the roster, otherwise bake in memory.
@@ -882,10 +929,10 @@ func _update_tiers(fltDelta: float) -> void:
 	# small hysteresis band so zombies on the 3D boundary don't swap back and forth
 	var fltNearInSq := fltNearRadius * fltNearRadius
 	var fltNearOutSq := fltNearExitRadius * fltNearExitRadius
-	# Between fltMidRadius and fltMidRadius + MID_FADE_BAND a zombie is drawn
+	# Between fltMidRadius and fltMidRadius + fltMidFadeBand a zombie is drawn
 	# as both a billboard and a far triangle, dithered from one to the other.
 	var fltMidSq := fltMidRadius * fltMidRadius
-	var fltMidEnd := fltMidRadius + MID_FADE_BAND
+	var fltMidEnd := fltMidRadius + fltMidFadeBand
 	var fltMidEndSq := fltMidEnd * fltMidEnd
 	var bolAtlas := _bolAtlasReady
 	var bolAnyLying := _intLyingCount > 0
@@ -926,7 +973,7 @@ func _update_tiers(fltDelta: float) -> void:
 			intTierArray[intIndex] = TIER_MID
 			var fltToFar := 0.0
 			if fltDistSq > fltMidSq:
-				fltToFar = (sqrt(fltDistSq) - fltMidRadius) / MID_FADE_BAND
+				fltToFar = (sqrt(fltDistSq) - fltMidRadius) / maxf(fltMidFadeBand, 0.001)
 				if not bolLying:
 					_put_far(intIndex, 1.0 - fltToFar)
 			# written out here (rather than _put_mid) since most zombies come through here
@@ -996,7 +1043,7 @@ func _update_tiers(fltDelta: float) -> void:
 
 	# Pooled 3D zombies: fade in while near, fade out (back into the
 	# billboard) after leaving, then free the slot.
-	var fltFadeStep := fltDelta / NEAR_FADE_TIME if bolAtlas else 1.0
+	var fltFadeStep := fltDelta / maxf(fltNearFadeTime, 0.001) if bolAtlas else 1.0
 	for intSlot in MAX_NEAR:
 		var intAgent := _intSlotAgentArray[intSlot]
 		if intAgent == -1:

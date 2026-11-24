@@ -244,7 +244,7 @@ func _calibrate() -> bool:
 	nodZombie.visible = true
 	if resImage == null or resImage.is_empty():
 		return false
-	var vc2Centre := Vector2i(CELL_W, CELL_H) / 2
+	var vc2Centre := Vector2i(floori(CELL_W * 0.5), floori(CELL_H * 0.5))
 	var fltRed := resImage.get_pixel(vc2Centre.x, vc2Centre.y).r
 	_resBakeMaterial.set_shader_parameter("output_to_srgb", absf(fltRed - 0.5) < 0.1)
 	return true
