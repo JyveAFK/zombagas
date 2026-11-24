@@ -42,6 +42,27 @@ func _init() -> void:
 	var resLibrary := ResourceLoader.load("user://anim_manage_test_library.tres", "", ResourceLoader.CACHE_MODE_IGNORE) as AnimationLibrary
 	_check(resLibrary != null and not resLibrary.has_animation(&"idle") and resLibrary.has_animation(&"zombie_shuffle"), "library file saved without the removed clip")
 
+	# bake options: each trim keeps the motion (within its errors)
+	var nodSkeleton := ClipBaker.find_skeleton(nodPlayerScene)
+	var objRig := HumanoidRig.new(nodSkeleton, null, HumanoidRig.metres_per_unit(nodSkeleton, nodPlayerScene))
+	var resFull := ClipBaker.bake(resWalk, objRig, "Skeleton")
+	var dicNone := {"optimize": false, "remove_immutable": false, "compress": false}
+	_check(ClipBaker.trim(resFull.duplicate(true) as Animation, nodSkeleton, dicNone, resWalk.fltFps) == 0, "no options: nothing removed")
+	var resImmutable := resFull.duplicate(true) as Animation
+	var intRemoved := ClipBaker.trim(resImmutable, nodSkeleton, {"remove_immutable": true}, resWalk.fltFps)
+	_check(resImmutable.get_track_count() == resFull.get_track_count() - intRemoved, "remove immutable: %d of %d tracks removed" % [intRemoved, resFull.get_track_count()])
+	var dicBoth := {"optimize": true, "velocity_error": 0.01, "angular_error": 0.01, "precision_error": 3, "remove_immutable": true}
+	var resOptimized := resFull.duplicate(true) as Animation
+	ClipBaker.trim(resOptimized, nodSkeleton, dicBoth, resWalk.fltFps)
+	_check(_key_count(resOptimized) < _key_count(resFull), "optimize: %d keys from %d" % [_key_count(resOptimized), _key_count(resFull)])
+	_check(_worst_angle(resFull, resOptimized, nodSkeleton) < 2.0, "optimize keeps the pose: %.2f deg worst" % _worst_angle(resFull, resOptimized, nodSkeleton))
+	var resCompressed := resFull.duplicate(true) as Animation
+	dicBoth.compress = true
+	dicBoth.page_size = 8
+	ClipBaker.trim(resCompressed, nodSkeleton, dicBoth, resWalk.fltFps)
+	_check(_worst_angle(resFull, resCompressed, nodSkeleton) < 3.0, "compress keeps the pose: %.2f deg worst" % _worst_angle(resFull, resCompressed, nodSkeleton))
+	_check(resCompressed.get_meta(&"clip_type", "") == "walk" and is_equal_approx(resCompressed.length, resFull.length), "compress keeps tags and length")
+
 	# delete from the library
 	_check(ClipExtractor.delete_clip(resWalk) == "", "delete")
 	_check(not FileAccess.file_exists(strDir.path_join("zombie_shuffle.tres")), "deleted file gone")
@@ -51,6 +72,32 @@ func _init() -> void:
 	nodZombie.free()
 	print("FAILED: %d" % _intFailures if _intFailures > 0 else "all manage checks passed")
 	quit(1 if _intFailures > 0 else 0)
+
+
+func _key_count(resAnimation: Animation) -> int:
+	var intCount := 0
+	for intTrack in resAnimation.get_track_count():
+		intCount += resAnimation.track_get_key_count(intTrack)
+	return intCount
+
+
+## Worst bone rotation difference (degrees) between two bakes, sampled at
+## 60 fps. A bone with no track in resTrimmed must be at rest in resFull.
+func _worst_angle(resFull: Animation, resTrimmed: Animation, nodSkeleton: Skeleton3D) -> float:
+	var fltWorst := 0.0
+	for intTrack in resFull.get_track_count():
+		if resFull.track_get_type(intTrack) != Animation.TYPE_ROTATION_3D:
+			continue
+		var objPath := resFull.track_get_path(intTrack)
+		var intOther := resTrimmed.find_track(objPath, Animation.TYPE_ROTATION_3D)
+		var objRest := nodSkeleton.get_bone_rest(nodSkeleton.find_bone(String(objPath.get_concatenated_subnames()))).basis.orthonormalized().get_rotation_quaternion()
+		var fltTime := 0.0
+		while fltTime <= resFull.length:
+			var objA := resFull.rotation_track_interpolate(intTrack, fltTime)
+			var objB := resTrimmed.rotation_track_interpolate(intOther, fltTime) if intOther != -1 else objRest
+			fltWorst = maxf(fltWorst, rad_to_deg(objA.angle_to(objB)))
+			fltTime += 1.0 / 60.0
+	return fltWorst
 
 
 func _check(bolOk: bool, strWhat: String) -> void:
