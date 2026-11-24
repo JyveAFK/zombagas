@@ -1,19 +1,20 @@
 @tool
 extends EditorDock
-## The Animation Manager panel. Four columns:
+## The Animation Manager panel. Four columns, in working order:
+##   Extract  pick an imported model (FBX, GLB, Blend, scene), see the
+##            animations inside, tick the ones to keep, name and type them,
+##            and extract them into clips.
+##   Preview  plays whatever animation is selected in any list.
 ##   Clips    every extracted clip (the clips folder in Project Settings >
 ##            Animation Manager), with its type, loop and hit time. Click one
 ##            to edit all its tags in the Inspector; name, type and loop can
 ##            be changed right in the list (renaming renames the file).
 ##            Delete removes the selected clips' files.
-##   Preview  plays whatever animation is selected in any list.
-##   Extract  pick an imported model (FBX, GLB, Blend, scene), see the
-##            animations inside, tick the ones to keep, name and type them,
-##            and extract them into clips.
 ##   Assign   pick a scene with a rig, see what it already has, tick clips
 ##            and assign them: they are retargeted to its skeleton and stored
 ##            in the scene's "tagged" animation library. Remove takes the
-##            selected ones back off.
+##            selected ones back off. "Bake options" sets the optimizer,
+##            immutable-track removal and compression used when assigning.
 
 const SOURCE_FILTERS: Array[String] = ["*.fbx ; FBX", "*.glb, *.gltf ; glTF", "*.blend ; Blender", "*.tscn, *.scn ; Scene"]
 const SCENE_FILTERS: Array[String] = ["*.tscn, *.scn ; Scene", "*.fbx, *.glb, *.gltf, *.blend ; Imported model"]
@@ -34,6 +35,7 @@ var _nodAssignStatus: Label
 var _nodFileDialog: EditorFileDialog
 var _nodConfirm: ConfirmationDialog
 var _nodClipStatus: Label
+var _nodBakeFold: FoldableContainer
 var _nodPreview: AnimationPreview
 ## What the confirm dialog will do when OK is pressed.
 var _cllConfirmed := Callable()
@@ -51,10 +53,10 @@ func _init() -> void:
 	var nodColumns := HSplitContainer.new()
 	nodColumns.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(nodColumns)
-	var nodClips := _build_clips()
-	nodClips.size_flags_horizontal = Control.SIZE_FILL
-	nodClips.custom_minimum_size.x = 420
-	nodColumns.add_child(nodClips)
+	# Extract | Preview | Clips | Assign: import, manage, then assign
+	var nodExtract := _build_extract()
+	nodExtract.custom_minimum_size.x = 420
+	nodColumns.add_child(nodExtract)
 	var nodMiddle := HSplitContainer.new()
 	nodMiddle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodColumns.add_child(nodMiddle)
@@ -64,7 +66,9 @@ func _init() -> void:
 	var nodRight := HSplitContainer.new()
 	nodRight.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodMiddle.add_child(nodRight)
-	nodRight.add_child(_build_extract())
+	var nodClips := _build_clips()
+	nodClips.custom_minimum_size.x = 420
+	nodRight.add_child(nodClips)
 	nodRight.add_child(_build_assign())
 	_nodFileDialog = EditorFileDialog.new()
 	_nodFileDialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
@@ -237,6 +241,7 @@ func _build_assign() -> Control:
 	_nodAssignTree = _tree(["Add", "Clip", "Type"], 1)
 	_nodAssignTree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodSplit.add_child(_nodAssignTree)
+	nodBox.add_child(_build_bake_options())
 	var nodRow := HBoxContainer.new()
 	nodBox.add_child(nodRow)
 	var nodAssign := Button.new()
@@ -251,6 +256,90 @@ func _build_assign() -> Control:
 	_nodAssignStatus = _info_label(nodRow)
 	_nodAssignStatus.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return nodBox
+
+
+## The optimizer / immutable tracks / compression settings used when
+## assigning, folded up under a title that says what's on. They're stored
+## in Project Settings > Animation Manager > Bake.
+func _build_bake_options() -> Control:
+	var nodFold := FoldableContainer.new()
+	nodFold.folded = true
+	nodFold.tooltip_text = "How baked animations are trimmed when assigned, like Godot's own animation import options.\nChanges apply the next time clips are assigned (assign again to update a rig)."
+	var nodFlow := HFlowContainer.new()
+	nodFold.add_child(nodFlow)
+	_nodBakeFold = nodFold
+	var nodOptimize := _bake_check(nodFlow, "Optimize", AnimationManagerSettings.KEY_OPTIMIZE,
+			"Drop keys the motion doesn't need, within the errors next to it. Saves memory with no visible change at the default errors.")
+	var nodVelocity := _bake_spin(nodFlow, "velocity err", AnimationManagerSettings.KEY_VELOCITY_ERROR, 0.0, 1.0, 0.001,
+			"Max velocity error. Higher drops more keys (and can make motion less exact).")
+	var nodAngular := _bake_spin(nodFlow, "angle err", AnimationManagerSettings.KEY_ANGULAR_ERROR, 0.0, 1.0, 0.001,
+			"Max angular error. Higher drops more keys (and can make rotations less exact).")
+	var nodPrecision := _bake_spin(nodFlow, "precision", AnimationManagerSettings.KEY_PRECISION_ERROR, 1.0, 6.0, 1.0,
+			"Max precision error (decimal places compared). Lower drops more keys.")
+	_bake_check(nodFlow, "Remove unchanged tracks", AnimationManagerSettings.KEY_REMOVE_IMMUTABLE,
+			"Remove bone tracks that never move the bone from its rest pose (Godot's \"Remove Immutable Tracks\").")
+	var nodCompress := _bake_check(nodFlow, "Compress", AnimationManagerSettings.KEY_COMPRESS,
+			"Store the animations compressed: much smaller, slightly lossy, and no longer editable as keys.")
+	var nodPage := _bake_spin(nodFlow, "page", AnimationManagerSettings.KEY_PAGE_SIZE, 4.0, 512.0, 1.0,
+			"Compression page size in KB. Bigger pages compress long animations a little better.")
+	nodPage.suffix = "KB"
+	var cllSync := func() -> void:
+		for nodSpin: SpinBox in [nodVelocity, nodAngular, nodPrecision]:
+			nodSpin.editable = nodOptimize.button_pressed
+		nodPage.editable = nodCompress.button_pressed
+		_update_bake_title()
+	nodOptimize.toggled.connect(func(_bolOn: bool) -> void: cllSync.call())
+	nodCompress.toggled.connect(func(_bolOn: bool) -> void: cllSync.call())
+	cllSync.call()
+	return nodFold
+
+
+func _bake_check(nodParent: Control, strText: String, strKey: String, strTooltip: String) -> CheckBox:
+	var nodCheck := CheckBox.new()
+	nodCheck.text = strText
+	nodCheck.tooltip_text = strTooltip
+	nodCheck.button_pressed = bool(ProjectSettings.get_setting(strKey, false))
+	nodCheck.toggled.connect(func(bolOn: bool) -> void:
+		AnimationManagerSettings.set_value(strKey, bolOn)
+		_update_bake_title())
+	nodParent.add_child(nodCheck)
+	return nodCheck
+
+
+func _bake_spin(nodParent: Control, strText: String, strKey: String, fltMin: float, fltMax: float, fltStep: float, strTooltip: String) -> SpinBox:
+	var nodRow := HBoxContainer.new()
+	nodRow.tooltip_text = strTooltip
+	nodParent.add_child(nodRow)
+	var nodLabel := Label.new()
+	nodLabel.text = strText
+	nodLabel.mouse_filter = Control.MOUSE_FILTER_PASS
+	nodRow.add_child(nodLabel)
+	var nodSpin := SpinBox.new()
+	nodSpin.min_value = fltMin
+	nodSpin.max_value = fltMax
+	nodSpin.step = fltStep
+	nodSpin.tooltip_text = strTooltip
+	var bolWhole := is_equal_approx(fltStep, 1.0)
+	nodSpin.value = float(ProjectSettings.get_setting(strKey, fltMin))
+	nodSpin.value_changed.connect(func(fltValue: float) -> void:
+		AnimationManagerSettings.set_value(strKey, roundi(fltValue) if bolWhole else fltValue)
+		_update_bake_title())
+	nodRow.add_child(nodSpin)
+	return nodSpin
+
+
+func _update_bake_title() -> void:
+	if _nodBakeFold == null:
+		return
+	var dicOptions := AnimationManagerSettings.bake_options()
+	var strOnArray := PackedStringArray()
+	if dicOptions.optimize:
+		strOnArray.append("optimize")
+	if dicOptions.remove_immutable:
+		strOnArray.append("remove unchanged tracks")
+	if dicOptions.compress:
+		strOnArray.append("compress (%d KB pages)" % dicOptions.page_size)
+	_nodBakeFold.title = "Bake options: " + (", ".join(strOnArray) if not strOnArray.is_empty() else "none (full keys)")
 
 
 # --- clips ---------------------------------------------------------------------------
@@ -586,7 +675,8 @@ func _assign_ticked() -> void:
 	if not bolLive:
 		nodRoot.free()
 	if bolOk:
-		_nodAssignStatus.text = "Added %s to %s%s." % [", ".join(dicReport.added), dicReport.library,
+		_nodAssignStatus.text = "Added %s to %s%s%s." % [", ".join(dicReport.added), dicReport.library,
+				" (%d unchanged tracks removed)" % dicReport.tracks_removed if dicReport.get("tracks_removed", 0) > 0 else "",
 				" (save the scene to keep the new AnimationPlayer)" if bolLive and dicReport.player_added else ""]
 	else:
 		_nodAssignStatus.text = "Couldn't assign: " + str(dicReport.get("error", "?"))

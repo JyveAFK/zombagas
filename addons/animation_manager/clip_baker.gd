@@ -132,12 +132,61 @@ static func bake(resClip: HumanoidClip, objRig: HumanoidRig, strSkeletonPath: St
 	return resAnimation
 
 
+## Trim a baked animation the way Godot's import options do, using
+## dicOptions from AnimationManagerSettings.bake_options():
+##   remove_immutable  drop bone tracks that never leave the bone's rest pose
+##   optimize          drop keys the curve doesn't need (within the errors)
+##   compress          store it compressed (smaller, slightly lossy, read-only)
+## Returns how many tracks were removed.
+static func trim(resAnimation: Animation, nodSkeleton: Skeleton3D, dicOptions: Dictionary, fltFps: float) -> int:
+	var intRemoved := 0
+	if dicOptions.get("remove_immutable", false):
+		for intTrack in range(resAnimation.get_track_count() - 1, -1, -1):
+			if _is_immutable(resAnimation, intTrack, nodSkeleton):
+				resAnimation.remove_track(intTrack)
+				intRemoved += 1
+	if dicOptions.get("optimize", false):
+		resAnimation.optimize(float(dicOptions.get("velocity_error", 0.01)), float(dicOptions.get("angular_error", 0.01)), int(dicOptions.get("precision_error", 3)))
+	if dicOptions.get("compress", false):
+		resAnimation.compress(int(dicOptions.get("page_size", 8)) * 1024, maxi(roundi(fltFps), 1))
+	return intRemoved
+
+
+## True when every key of a bone rotation or position track equals the
+## bone's rest value, so the track does nothing.
+static func _is_immutable(resAnimation: Animation, intTrack: int, nodSkeleton: Skeleton3D) -> bool:
+	var intType := resAnimation.track_get_type(intTrack)
+	if intType != Animation.TYPE_ROTATION_3D and intType != Animation.TYPE_POSITION_3D:
+		return false
+	var intBone := nodSkeleton.find_bone(String(resAnimation.track_get_path(intTrack).get_concatenated_subnames()))
+	var intKeyCount := resAnimation.track_get_key_count(intTrack)
+	if intBone == -1 or intKeyCount == 0:
+		return false
+	var trnRest := nodSkeleton.get_bone_rest(intBone)
+	if intType == Animation.TYPE_ROTATION_3D:
+		var objRestRotation := trnRest.basis.orthonormalized().get_rotation_quaternion()
+		for intKey in intKeyCount:
+			var objRotation := resAnimation.track_get_key_value(intTrack, intKey) as Quaternion
+			if absf(objRotation.dot(objRestRotation)) < 0.9999999:
+				return false
+		return true
+	for intKey in intKeyCount:
+		var vc3Position := resAnimation.track_get_key_value(intTrack, intKey) as Vector3
+		if not vc3Position.is_equal_approx(trnRest.origin):
+			return false
+	return true
+
+
 ## Assign clips to the rig in nodRoot (an instance of a scene, or the
 ## scene open in the editor). Adds an AnimationPlayer called PLAYER_NAME if
 ## the scene has none, and a "tagged" library saved at strLibraryPath if
 ## the player has none. dicReport gets: skeleton, bones, missing, added,
-## player_added, error. Returns false on failure.
-static func assign(nodRoot: Node, resClipArray: Array, resBoneMap: BoneMap, strLibraryPath: String, dicReport: Dictionary) -> bool:
+## player_added, tracks_removed, error. dicOptions trims each animation
+## (see trim()); left empty it uses the Project Settings. Returns false on
+## failure.
+static func assign(nodRoot: Node, resClipArray: Array, resBoneMap: BoneMap, strLibraryPath: String, dicReport: Dictionary, dicOptions: Dictionary = {}) -> bool:
+	if dicOptions.is_empty():
+		dicOptions = AnimationManagerSettings.bake_options()
 	var nodSkeleton := find_skeleton(nodRoot, resBoneMap)
 	if nodSkeleton == null:
 		dicReport.error = "no Skeleton3D in the scene"
@@ -170,14 +219,17 @@ static func assign(nodRoot: Node, resClipArray: Array, resBoneMap: BoneMap, strL
 	var nodBase := nodPlayer.get_node(nodPlayer.root_node)
 	var strSkeletonPath := String(nodBase.get_path_to(nodSkeleton))
 	var strAddedArray := PackedStringArray()
+	var intTracksRemoved := 0
 	for resClip in resClipArray:
 		var resAnimation := bake(resClip as HumanoidClip, objRig, strSkeletonPath)
+		intTracksRemoved += trim(resAnimation, nodSkeleton, dicOptions, (resClip as HumanoidClip).fltFps)
 		var strName := StringName((resClip as HumanoidClip).strClipName)
 		if resLibrary.has_animation(strName):
 			resLibrary.remove_animation(strName)
 		resLibrary.add_animation(strName, resAnimation)
 		strAddedArray.append(String(strName))
 	dicReport.added = strAddedArray
+	dicReport.tracks_removed = intTracksRemoved
 	var strSavePath := resLibrary.resource_path if resLibrary.resource_path != "" and not resLibrary.resource_path.contains("::") else strLibraryPath
 	DirAccess.make_dir_recursive_absolute(strSavePath.get_base_dir())
 	var intError := ResourceSaver.save(resLibrary, strSavePath)
