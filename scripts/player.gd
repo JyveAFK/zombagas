@@ -24,6 +24,12 @@ extends CharacterBody3D
 ## Hits act on the horde's simulation (Horde.hit_arc), so they land on any
 ## zombie in reach whatever it is drawn as. Knocked zombies plough into the
 ## ones behind them, so big hits clear lanes through the crowd.
+##
+## Animation: poses are built in code (PlayerPose) unless clips have been
+## assigned to the player with the Animation Manager (bottom panel in the
+## editor). Then tagged idle, walk and run clips drive the body, blended by
+## speed, and a tagged attack clip with a hit time replaces the quick swing
+## (see PlayerClips). The charged swing and barge stay code poses.
 
 const WALK_SPEED := 5.0
 const SPRINT_SPEED := 8.0
@@ -89,6 +95,28 @@ const BARGE_MAX_TARGETS := 6
 ## How far into each action the player still faces the camera after it.
 const COMBAT_FACING_TIME := 1.2
 
+@export_group("Animation clips")
+## The AnimationPlayer holding the clips assigned with the Animation
+## Manager. With none (or no tagged clips in it) the code poses are used.
+@export var nodClipPlayer: AnimationPlayer
+## Clip names to use; empty = the first clip tagged with that type.
+@export var strIdleClip := ""
+@export var strWalkClip := ""
+@export var strRunClip := ""
+## A tagged attack clip with a hit time replaces the quick swing. Leave
+## empty to use the first one, or switch off with bolUseAttackClip.
+@export var strAttackClip := ""
+@export var bolUseAttackClip := true
+## Attack clip playback speed (Mixamo swings are often slow for a game).
+@export_range(0.5, 3.0, 0.05) var fltAttackClipRate := 1.4
+## Most a walk or run clip is sped up to keep up with the player before
+## the feet start to slide.
+@export_range(1.0, 3.0, 0.05) var fltClipRateMax := 1.6
+## Which way the bat points from the right hand while an attack clip plays,
+## as a direction in the rig's rest pose (Z = the way the model faces).
+@export var vc3ClipBatAxis := Vector3(0.0, 0.0, 1.0)
+@export_group("")
+
 ## 0 = free, 1 = fully hemmed in. Written every frame by the horde.
 var fltCrowdDrag := 0.0
 ## Zombies currently grabbing at the player, written by the horde. A hook
@@ -110,6 +138,8 @@ var intHitsLanded := 0
 var nodSkeleton: Skeleton3D
 var nodBat: Node3D
 var objPose: PlayerPose
+## Tagged clips layered over the code poses (null when there are none).
+var objClips: PlayerClips
 var _intHand := -1
 var _intForearm := -1
 
@@ -131,6 +161,14 @@ var _fltHeldTime := 0.0
 var _fltRunPhase := 0.0
 var _fltRun := 0.0
 var _fltArmSwing := 1.0
+var _fltGroundSpeed := 0.0
+## 1 while fighting: the code pose takes the spine back from the clips.
+var _fltFightLayer := 0.0
+## Quick swing timeline in use: from the attack clip, or the constants.
+var _fltLightHit := LIGHT_HIT_TIME
+var _fltLightChain := LIGHT_CHAIN_TIME
+var _fltLightEnd := LIGHT_END
+var _trnHandRest := Basis.IDENTITY
 ## When true, attack input comes from bolTestAttackHeld instead of the mouse.
 var bolTestInput := false
 var bolTestAttackHeld := false
@@ -152,7 +190,25 @@ func _ready() -> void:
 		nodBat = make_bat()
 		nodModel.add_child(nodBat)
 	_fltAimYaw = _nodYaw.rotation.y
+	_setup_clips()
 	_update_pose(0.0)
+
+
+func _setup_clips() -> void:
+	if nodClipPlayer == null:
+		nodClipPlayer = get_node_or_null("Animations") as AnimationPlayer
+	if nodClipPlayer == null:
+		return
+	var objFound := PlayerClips.new(nodClipPlayer, nodSkeleton, {
+		"idle": strIdleClip, "walk": strWalkClip, "run": strRunClip, "attack": strAttackClip if bolUseAttackClip else "-",
+	})
+	if not objFound.has_any():
+		return
+	objClips = objFound
+	objClips.fltRateMax = fltClipRateMax
+	if _intHand != -1:
+		_trnHandRest = nodSkeleton.get_bone_global_rest(_intHand).basis.orthonormalized()
+	print("Player clips: ", objClips.summary())
 
 
 ## A placeholder baseball bat: a tapered wooden cylinder whose +Y runs from
@@ -236,6 +292,7 @@ func _physics_process(fltDelta: float) -> void:
 	elif vc3Horizontal.length_squared() > 0.2:
 		nodVisual.rotation.y = lerp_angle(nodVisual.rotation.y, atan2(-vc3Horizontal.x, -vc3Horizontal.z), minf(1.0, fltDelta * 12.0))
 
+	_fltGroundSpeed = fltSpeed
 	_fltRun = move_toward(_fltRun, clampf(fltSpeed / WALK_SPEED, 0.0, 1.0), fltDelta * 6.0)
 	_fltRunPhase = fposmod(_fltRunPhase + fltSpeed * fltDelta / STRIDE_LENGTH, 1.0)
 	_update_pose(fltDelta)
@@ -291,14 +348,14 @@ func _update_combat(fltDelta: float) -> void:
 
 	match _intAction:
 		ACT_LIGHT:
-			if _intHitsDone == 0 and _fltActionTime >= (LIGHT_HIT_TIME if _bolForehand else LIGHT_HIT_TIME - 0.01):
+			if _intHitsDone == 0 and _fltActionTime >= (_fltLightHit if _bolForehand else _fltLightHit - 0.01):
 				_intHitsDone = 1
 				_hit(LIGHT_RANGE, LIGHT_HALF_ANGLE, {
 					"damage": LIGHT_DAMAGE, "knockback": LIGHT_KNOCKBACK,
 					"sideways": 0.6 if _bolForehand else -0.6, "knockdown": false,
 					"max_targets": LIGHT_MAX_TARGETS,
 				}, 0.05, 0.35)
-			if _fltActionTime >= LIGHT_END:
+			if _fltActionTime >= _fltLightEnd:
 				_finish()
 		ACT_CHARGE:
 			_fltCharge = clampf(_fltActionTime / CHARGE_TIME, 0.0, 1.0)
@@ -340,7 +397,7 @@ func _can_act() -> bool:
 		ACT_NONE:
 			return true
 		ACT_LIGHT:
-			return _fltActionTime >= LIGHT_CHAIN_TIME
+			return _fltActionTime >= _fltLightChain
 		ACT_HEAVY:
 			return _fltActionTime >= HEAVY_FREE_TIME
 	return false
@@ -356,6 +413,18 @@ func _start(intAction: int) -> void:
 	if intAction == ACT_LIGHT:
 		var bolCombo := _intAction == ACT_LIGHT or _fltSinceLight < COMBO_WINDOW
 		_bolForehand = not _bolForehand if bolCombo else true
+		_fltLightHit = LIGHT_HIT_TIME
+		_fltLightChain = LIGHT_CHAIN_TIME
+		_fltLightEnd = LIGHT_END
+		var dicClip := objClips.start_attack(fltAttackClipRate) if objClips else {}
+		if not dicClip.is_empty():
+			# the clip sets the timing; the next swing can start once this one has hit
+			_fltLightHit = dicClip.hit
+			_fltLightEnd = dicClip.end
+			_fltLightChain = minf(dicClip.hit + 0.1, dicClip.end)
+			_bolForehand = true
+	elif objClips:
+		objClips.stop_attack()
 	if intAction != ACT_HEAVY:
 		_fltCharge = 0.0 if intAction != ACT_BARGE else _fltCharge
 	_intAction = intAction
@@ -399,11 +468,23 @@ func _update_pose(fltDelta: float) -> void:
 	_dicUpper = _sample_upper()
 	_fltArmSwing = move_toward(_fltArmSwing, 1.0 if _intAction == ACT_NONE else 0.0, fltDelta * 5.0)
 	objPose.apply(_dicUpper, _fltRunPhase, _fltRun, _fltArmSwing)
+	var vc3BatDir := objPose.vc3BatDir
+	if objClips:
+		var bolFighting := _intAction != ACT_NONE or _fltSinceAction < 0.3
+		_fltFightLayer = move_toward(_fltFightLayer, 1.0 if bolFighting else 0.0, fltDelta * 6.0)
+		objClips.advance(fltDelta, _fltGroundSpeed)
+		objClips.apply(1.0, 1.0 - _fltFightLayer, _fltArmSwing, 0.0, _dicUpper.crouch)
+		var fltAttack := objClips.attack_weight()
+		if fltAttack > 0.0 and _intHand != -1:
+			# the bat follows the hand: its turn from rest, applied to the grip axis
+			var trnHand := nodSkeleton.get_bone_global_pose(_intHand).basis.orthonormalized()
+			var vc3HandDir := (trnHand * _trnHandRest.inverse() * vc3ClipBatAxis).normalized()
+			vc3BatDir = vc3BatDir.slerp(vc3HandDir, fltAttack)
 	# bat in the right hand: the grip is a little past the wrist
 	var vc3Wrist := nodSkeleton.get_bone_global_pose(_intHand).origin
 	var vc3Forearm := nodSkeleton.get_bone_global_pose(_intForearm).origin if _intForearm != -1 else vc3Wrist
 	var vc3Grip := vc3Wrist + (vc3Wrist - vc3Forearm).normalized() * 0.07
-	nodBat.transform = nodSkeleton.transform * bat_transform(vc3Grip, objPose.vc3BatDir)
+	nodBat.transform = nodSkeleton.transform * bat_transform(vc3Grip, vc3BatDir)
 
 
 func _sample_upper() -> Dictionary:

@@ -39,9 +39,30 @@ Quick swings slow you a little, charging slows you more, and a charged swing lun
 
 ![The player's key poses](docs/player-poses.png)
 
-**The model.** `tools/player_importer.gd` turns the model in `player/models/` into `player/player_model.tscn`, which `player.tscn` instances (so re-importing never touches the camera or tuning). Run it with `godot --headless --path . -s res://tools/import_player_cli.gd`, or open `tools/import_player.gd` in the editor and use File > Run. The player is `ThunderRock.fbx` (about 2.1 m tall, so the capsule and camera are set a little higher and further back than for a normal-sized character). It's rigged with a Mixamo skeleton in an A-pose: the importer bakes Blender's x100 export scale into the skeleton and meshes, and `PlayerPose` maps the Mixamo bone names and straightens the arms into its T-pose maths, so the same poses work on either rig. Unrigged modular Synty parts also still work: the importer skins them to the zombie rig automatically. **Materials** are set up in the editor on the meshes in `player_model.tscn`. Re-running the importer keeps any material already on a mesh of the same name, so a model update doesn't undo them; new meshes start with the FBX's own material or a plain stand-in. The FBX also carries four Mixamo animations that aren't used yet.
+**The model.** `tools/player_importer.gd` turns the model in `player/models/` into `player/player_model.tscn`, which `player.tscn` instances (so re-importing never touches the camera or tuning). Run it with `godot --headless --path . -s res://tools/import_player_cli.gd`, or open `tools/import_player.gd` in the editor and use File > Run. The player is `ThunderRock.fbx` (about 2.1 m tall, so the capsule and camera are set a little higher and further back than for a normal-sized character). It's rigged with a Mixamo skeleton in an A-pose: the importer bakes Blender's x100 export scale into the skeleton and meshes, and `PlayerPose` maps the Mixamo bone names and straightens the arms into its T-pose maths, so the same poses work on either rig. Unrigged modular Synty parts also still work: the importer skins them to the zombie rig automatically. **Materials** are set up in the editor on the meshes in `player_model.tscn`. Re-running the importer keeps any material already on a mesh of the same name, so a model update doesn't undo them; new meshes start with the FBX's own material or a plain stand-in. The FBX also carries four Mixamo animations, but they're nearly empty (two bone tracks each), so they aren't used.
 
 Tests: `tests/combat_horde.gd` swarms a standing player and runs a scripted fight (taps, a charged swing, barges) and fails if a move lands nothing; `tests/combat_shots.gd` plays the real scene and saves screenshots of the fight.
+
+## Animations (Animation Manager)
+
+The editor has an **Animation Manager** panel at the bottom, next to Output. It's a self-contained addon in `addons/animation_manager/`, so it can be copied into other projects (copy the folder, then tick it in Project Settings > Plugins). It works in three steps:
+
+1. **Extract.** Pick a model (FBX, GLB, Blend or a scene; Mixamo "without skin" downloads are fine, e.g. dropped in `animations/source/`). The panel lists the animations inside it. Tick the ones to keep, give each a name and a type (idle, walk, run, turn, attack, die, other), then press *Extract ticked*. Each one becomes a clip in `animations/clips/`. Clips are stored rig-free: every humanoid bone's rotation in a standard frame (left, up, forward) plus the hips' path in metres. Any x100 armature scale from Blender is measured out, so it needs no fixing by hand.
+2. **Tag.** The clip list shows every clip. You can change the type and loop flag right in the list, and clicking a clip opens all its tags in the Inspector: a hit time for attacks, root motion (on keeps the clip's travel, off plays it on the spot), and the ground speed it was made for.
+3. **Assign.** Pick a scene with a rig (the player, a zombie), tick clips and press *Assign ticked*. Each clip is retargeted to that skeleton and stored in the scene's `tagged` animation library (`<scene folder>/animations/<scene>_tagged.tres`), on its AnimationPlayer. If the scene has none, one called `Animations` is added. Tags travel along as metadata on each Animation (`clip_type`, `hit_time`, `move_speed`), plus a `hit` marker for attacks, so game code can ask for "a walk" instead of a file name.
+
+Bones are matched to Godot's humanoid profile by name. Mixamo, Synty/Unreal and Godot-retargeted names all work, so Mixamo clips play on the Synty zombies and the other way round. For a rig with unusual names, *Save auto map* writes a `BoneMap` you can correct in the Inspector, then pick it in the panel. Retargeting lines each bone up with the direction the source bone had at rest, so a T-pose clip drives an A-pose rig (like ThunderRock) without the arms ending up wrong. It scales the hips' movement by leg length. The clips folder, bone-map folder and the list of types are in Project Settings > Animation Manager.
+
+**The player** has an `Animations` AnimationPlayer with an empty `tagged` library (`player/animations/player_tagged.tres`). Assign clips to `player/player.tscn` and they take over:
+- idle, walk and run blend by speed. Walk and run stay in step and are sped up or slowed down to match the ground speed (up to *Clip Rate Max*), so the feet don't slide.
+- the clips drive the legs always. They drive the spine and the free left arm when you're not fighting. The right arm keeps the code pose because it holds the bat.
+- a tagged attack with a hit time replaces the quick swing, and the hit lands on its hit time. The charged swing and the barge stay code poses.
+
+Any type the player doesn't have falls back to the code poses, so with no clips nothing changes. The choices are on the Player node in the Inspector, under *Animation Clips*: which clip to use for each type (empty = the first one tagged), attack speed, and the bat's grip direction.
+
+Tests: `tests/anim_retarget.gd` extracts the zombie walk, puts it on the raw ThunderRock FBX (through its x100 armature), extracts it back out and puts it on the player. It checks that every bone points the same way as the source at every frame (it does, to 0.00°). `tests/player_clips_shots.gd` gives the player the zombie's walk, idle and reach as clips and saves screenshots.
+
+![Animation Manager panel](docs/animation-manager.png)
 
 ## Zombie models and textures
 
@@ -158,6 +179,10 @@ scripts/scene_defaults.gd   fallback WorldEnvironment and Sun
 scripts/main.gd             links the scene's nodes, HUD, input map
 scripts/test_level.gd       builds the default test level (fallback / regeneration)
 scripts/player.gd           stand-in player and shoulder camera
+scripts/player_clips.gd     layers tagged clips over the player's code poses
+addons/animation_manager/   Animation Manager editor panel (extract, tag, assign, retarget)
+animations/clips/           extracted clips (HumanoidClip resources)
+player/animations/          the player's tagged animation library
 scripts/horde.gd            crowd simulation and tier rendering
 scripts/flow_field.gd       threaded Dijkstra flow field with height bake
 zombies/zombie.tscn         base zombie scene (zombie.gd)

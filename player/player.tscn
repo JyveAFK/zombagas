@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_rkbax"]
 [ext_resource type="PackedScene" path="res://player/player_model.tscn" id="2_g1dw6"]
+[ext_resource type="AnimationLibrary" path="res://player/animations/player_tagged.tres" id="3_clips"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_yw30f"]
 radius = 0.4
@@ -24,6 +25,7 @@ radius = 0.2
 
 [node name="Player" type="CharacterBody3D" unique_id=1432972813]
 script = ExtResource("1_rkbax")
+nodClipPlayer = NodePath("Animations")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=721922168]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.0, 0)
@@ -55,3 +57,6 @@ margin = 0.2
 [node name="Camera3D" type="Camera3D" parent="CameraYaw/CameraPitch/SpringArm3D" unique_id=1826507387]
 fov = 70.0
 far = 600.0
+
+[node name="Animations" type="AnimationPlayer" parent="." unique_id=1428414420]
+libraries/tagged = ExtResource("3_clips")
