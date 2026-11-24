@@ -6,8 +6,9 @@ extends RefCounted
 ##     each other and played faster or slower to match the speed (using each
 ##     clip's "move_speed" tag, so the feet don't slide)
 ##   - the clips drive the legs and hips always, the spine and head when not
-##     fighting, and the left arm when it isn't busy; the right arm keeps the
-##     code pose because it holds the bat
+##     fighting, and the left arm when it isn't busy; the right arm follows
+##     only the idle clip (the bat goes with the hand), and keeps the code
+##     carry pose for walk, run and fighting
 ##   - a tagged attack clip, when one is playing, drives the whole upper body
 ## Any clip type the player doesn't have falls back to the code pose, so with
 ## no clips at all nothing changes.
@@ -47,6 +48,7 @@ var _fltRunWeight := 0.0
 var _fltIdleWeight := 0.0
 var _fltAttackTime := -1.0
 var _fltAttackRate := 1.0
+var _fltArmRWeight := 0.0  # how much the idle clip moved the right arm last apply()
 
 
 ## nodPlayer's clips by type, with any names given taking priority
@@ -136,17 +138,24 @@ func advance(fltDelta: float, fltSpeed: float) -> void:
 
 ## Layer the clips over the pose already on the skeleton. Weights per part
 ## of the body, 0 = keep the code pose, 1 = all clip. fltCrouch is the code
-## pose's hip drop (metres), kept on top of the clip's hips.
+## pose's hip drop (metres), kept on top of the clip's hips. fltArmR is how
+## much the idle clip (only) moves the right arm.
 func apply(fltLegs: float, fltSpine: float, fltArmL: float, fltArmR: float, fltCrouch: float) -> void:
 	var fltGroupArray := [fltLegs, fltSpine, fltArmL, fltArmR]
 	var fltLocomotion := _fltIdleWeight + _fltWalkWeight + _fltRunWeight
 	var fltAttackWeight := attack_weight()
+	_fltArmRWeight = fltArmR * _fltIdleWeight if objIdle else 0.0
+	var fltIdleTimeIn := _time_in(objIdle, _fltIdleTime) if objIdle else 0.0
 	for intBone in _intGroupArray.size():
 		var intGroup := _intGroupArray[intBone]
 		var objCode := nodSkeleton.get_bone_pose_rotation(intBone)
 		var objOut := objCode
 		var fltWeight: float = fltGroupArray[intGroup] * fltLocomotion
-		if fltWeight > 0.001:
+		if intGroup == GROUP_ARM_R:
+			# the bat arm: the idle clip only, walk and run keep the carry pose
+			if _fltArmRWeight > 0.001 and objIdle.intTrackArray[intBone] != -1:
+				objOut = objCode.slerp(objIdle.rotation(intBone, fltIdleTimeIn), _fltArmRWeight)
+		elif fltWeight > 0.001:
 			var objLoco := _locomotion(intBone, objCode)
 			objOut = objCode.slerp(objLoco, fltWeight)
 		if fltAttackWeight > 0.0 and intGroup != GROUP_LEGS and objAttack.intTrackArray[intBone] != -1:
@@ -166,6 +175,11 @@ func apply(fltLegs: float, fltSpine: float, fltArmL: float, fltArmR: float, fltC
 		if fltTotal > 0.0:
 			vc3Clip = vc3Clip / fltTotal - Vector3(0.0, fltCrouch, 0.0)
 			nodSkeleton.set_bone_pose_position(_intHips, vc3Code.lerp(vc3Clip, fltLegs * fltLocomotion))
+
+
+## How much the idle clip moved the right arm (and so the bat) last apply().
+func arm_r_weight() -> float:
+	return _fltArmRWeight
 
 
 ## How much the attack clip is showing: 0 when none plays, easing in over

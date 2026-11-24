@@ -115,6 +115,14 @@ const COMBAT_FACING_TIME := 1.2
 ## Which way the bat points from the right hand while an attack clip plays,
 ## as a direction in the rig's rest pose (Z = the way the model faces).
 @export var vc3ClipBatAxis := Vector3(0.0, 0.0, 1.0)
+## How much the idle clip moves the right (bat) arm when standing still:
+## 1 = the idle plays as authored with the bat in the hand, 0 = the code
+## carry pose (bat held in front of the chest).
+@export_range(0.0, 1.0, 0.05) var fltIdleClipRightArm := 1.0
+## Which way the bat points from the right hand during the idle clip, as a
+## direction in the rig's rest pose (like vc3ClipBatAxis, kept separate so
+## the idle grip can be tuned without changing the attack).
+@export var vc3IdleBatAxis := Vector3(0.0, 0.0, 1.0)
 @export_group("")
 
 ## 0 = free, 1 = fully hemmed in. Written every frame by the horde.
@@ -473,13 +481,17 @@ func _update_pose(fltDelta: float) -> void:
 		var bolFighting := _intAction != ACT_NONE or _fltSinceAction < 0.3
 		_fltFightLayer = move_toward(_fltFightLayer, 1.0 if bolFighting else 0.0, fltDelta * 6.0)
 		objClips.advance(fltDelta, _fltGroundSpeed)
-		objClips.apply(1.0, 1.0 - _fltFightLayer, _fltArmSwing, 0.0, _dicUpper.crouch)
+		objClips.apply(1.0, 1.0 - _fltFightLayer, _fltArmSwing, (1.0 - _fltFightLayer) * fltIdleClipRightArm, _dicUpper.crouch)
+		# the bat follows the hand wherever a clip moves the right arm
 		var fltAttack := objClips.attack_weight()
-		if fltAttack > 0.0 and _intHand != -1:
-			# the bat follows the hand: its turn from rest, applied to the grip axis
-			var trnHand := nodSkeleton.get_bone_global_pose(_intHand).basis.orthonormalized()
-			var vc3HandDir := (trnHand * _trnHandRest.inverse() * vc3ClipBatAxis).normalized()
-			vc3BatDir = vc3BatDir.slerp(vc3HandDir, fltAttack)
+		var fltIdleArm := objClips.arm_r_weight()
+		if (fltAttack > 0.0 or fltIdleArm > 0.0) and _intHand != -1:
+			# the hand's turn from rest, applied to the grip axis
+			var trnTurn := nodSkeleton.get_bone_global_pose(_intHand).basis.orthonormalized() * _trnHandRest.inverse()
+			if fltIdleArm > 0.0:
+				vc3BatDir = vc3BatDir.slerp((trnTurn * vc3IdleBatAxis).normalized(), fltIdleArm)
+			if fltAttack > 0.0:
+				vc3BatDir = vc3BatDir.slerp((trnTurn * vc3ClipBatAxis).normalized(), fltAttack)
 	# bat in the right hand: the grip is a little past the wrist
 	var vc3Wrist := nodSkeleton.get_bone_global_pose(_intHand).origin
 	var vc3Forearm := nodSkeleton.get_bone_global_pose(_intForearm).origin if _intForearm != -1 else vc3Wrist
