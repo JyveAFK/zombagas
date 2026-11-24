@@ -75,8 +75,8 @@ Every zombie shares one rig, so any model skinned to that rig can join the horde
 To add or change zombies:
 
 1. Drop models (`.fbx`, `.glb`, `.gltf` or `.blend`) in `zombies/models/` and textures (`.png`) in `zombies/textures/`.
-2. In the editor, open `tools/import_zombies.gd` and use File > Run. It writes one `ZombieVariant` per model in `zombies/variants/`, the body material and tint groups in `zombies/materials/`, and the roster `zombies/zombie_roster.tres`. From the command line: `godot --headless --path . -s res://tools/import_zombies_cli.gd` (add `-- --rebuild` to also regenerate the animations, `zombie.tscn` and `sprite_baker.tscn`).
-3. Open `zombies/sprite_baker.tscn` and press F6. It photographs every model and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. If the saved bake doesn't match the roster or the baker's sprite size settings, the game bakes in memory at startup instead.
+2. Open `zombies/sprite_baker.tscn`, press F6 and click **Import zombies** (or open `tools/import_zombies.gd` and use File > Run). It writes one `ZombieVariant` per model in `zombies/variants/`, the body material and tint groups in `zombies/materials/`, and the roster `zombies/zombie_roster.tres`. From the command line: `godot --headless --path . -s res://tools/import_zombies_cli.gd` (add `-- --rebuild` to also regenerate the animations, `zombie.tscn` and `sprite_baker.tscn`).
+3. On the same screen, set the sprite size if you like and click **Bake and save**. It photographs every model and saves `zombies/baked/zombie_sprites.res`, which the mid and far tiers use. The game never bakes by itself: it always uses the saved bake, and warns in the Output panel if the bake is missing or has a different number of models from the roster. Running the baker scene doesn't bake until you click the button (for a command-line bake, run it with `-- --bake`).
 
 The pieces:
 
@@ -87,7 +87,7 @@ The pieces:
 | `zombies/sprite_baker.tscn` | SubViewport with a transparent background and its own WorldEnvironment, an orthographic camera and one zombie, drawn unlit |
 | `zombies/zombie_roster.tres` | The list of models the horde picks from, and the shared body material |
 
-**Sprite size.** Select the SpriteBaker node in `sprite_baker.tscn` and, under Sprite size in the Inspector, set `intCellHeight` (pixels per cell, top to bottom; the width follows at 2:3, so 96 gives 64 × 96) and `fltSpriteScale` (how big the sprites are drawn in game, height and width together: 1 matches the 3D zombie, 1.1 is 10% bigger). Press F6 to re-bake. Both are saved in the bake, and the horde sizes its billboards and far triangles from it.
+**Sprite size.** The baker screen has two settings, with the sizes they give shown next to them: **Cell height** (pixels per cell, top to bottom; the width follows at 2:3, so 96 gives 64 × 96) and **In-game scale** (how big the sprites are drawn in game, height and width together: 1 matches the 3D zombie, 1.1 is 10% bigger). They start from the saved bake, so they show what the game uses. Both are saved in the bake when you click Bake and save, and the horde sizes its billboards and far triangles from it. The `intCellHeight` and `fltSpriteScale` exports on the SpriteBaker node are only the starting values when there is no saved bake yet.
 
 **Sprite bakes.** Each model gets two small sheets of cells (64 × 96 px by default, covering 2 m of height):
 
@@ -189,7 +189,7 @@ player/animations/          the player's tagged animation library
 scripts/horde.gd            crowd simulation and tier rendering
 scripts/flow_field.gd       threaded Dijkstra flow field with height bake
 zombies/zombie.tscn         base zombie scene (zombie.gd)
-zombies/sprite_baker.tscn   bakes the sprite sheets (sprite_baker.gd)
+zombies/sprite_baker.tscn   baker screen: import zombies, sprite size, bake (sprite_baker.gd)
 zombies/zombie_roster.tres  models to pick from, and the body material
 zombies/materials/          body material and tint group id map
 zombies/models/, textures/  source art

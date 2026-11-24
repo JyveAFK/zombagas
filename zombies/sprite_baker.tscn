@@ -39,10 +39,67 @@ offset_bottom = 16.0
 [node name="Box" type="VBoxContainer" parent="Status/Panel" unique_id=1300240127]
 layout_mode = 2
 
+[node name="Title" type="Label" parent="Status/Panel/Box" unique_id=932473085]
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "Zombie sprite baker"
+
+[node name="Settings" type="GridContainer" parent="Status/Panel/Box" unique_id=752820372]
+layout_mode = 2
+columns = 3
+
+[node name="CellHeightLabel" type="Label" parent="Status/Panel/Box/Settings" unique_id=606785811]
+layout_mode = 2
+text = "Cell height"
+
+[node name="CellHeight" type="SpinBox" parent="Status/Panel/Box/Settings" unique_id=582116796]
+layout_mode = 2
+tooltip_text = "Pixels per sprite cell, top to bottom. The width follows at 2:3."
+min_value = 32.0
+max_value = 512.0
+value = 96.0
+suffix = "px"
+
+[node name="CellSize" type="Label" parent="Status/Panel/Box/Settings" unique_id=356721455]
+layout_mode = 2
+
+[node name="ScaleLabel" type="Label" parent="Status/Panel/Box/Settings" unique_id=428808567]
+layout_mode = 2
+text = "In-game scale"
+
+[node name="Scale" type="SpinBox" parent="Status/Panel/Box/Settings" unique_id=1704838564]
+layout_mode = 2
+tooltip_text = "How big the sprites are drawn in game, height and width together. 1 matches the 3D zombie."
+min_value = 0.25
+max_value = 4.0
+step = 0.01
+value = 1.0
+
+[node name="WorldSize" type="Label" parent="Status/Panel/Box/Settings" unique_id=1757258617]
+layout_mode = 2
+
+[node name="Buttons" type="HBoxContainer" parent="Status/Panel/Box" unique_id=700223934]
+layout_mode = 2
+
+[node name="ImportButton" type="Button" parent="Status/Panel/Box/Buttons" unique_id=697110869]
+layout_mode = 2
+tooltip_text = "Turn the models in zombies/models/ into roster variants (tools/import_zombies.gd)."
+text = "Import zombies"
+
+[node name="BakeButton" type="Button" parent="Status/Panel/Box/Buttons" unique_id=1675650056]
+layout_mode = 2
+tooltip_text = "Photograph every model at the size above and save the sprites the game uses."
+text = "Bake and save"
+
+[node name="SavedLabel" type="Label" parent="Status/Panel/Box" unique_id=1083560836]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+autowrap_mode = 3
+
 [node name="StatusLabel" type="Label" parent="Status/Panel/Box" unique_id=1138006637]
 custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
-text = "Sprite baker: waiting to start"
+text = "Ready."
 autowrap_mode = 3
 
 [node name="ProgressBar" type="ProgressBar" parent="Status/Panel/Box" unique_id=1795140985]

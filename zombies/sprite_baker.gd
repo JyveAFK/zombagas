@@ -19,18 +19,23 @@ extends Node
 ##   row 1: off-angle walk cycle (FRAMES cells), FAR_POSES reaching poses
 ## The off-angle and side views are mirrored in the shader for the other side.
 ##
-## Run this scene on its own (F6 in the editor) to bake and save to
-## BAKED_PATH; do that whenever you add or change a model, or change the
-## Sprite size settings on this node in the Inspector (resolution and in-game
-## scale). Those settings are saved in the bake, and the horde sizes its
-## billboards and far triangles from it. If no saved bake
-## matches the roster, the horde bakes in memory at startup instead.
+## Run this scene on its own (F6 in the editor) to get the baker screen:
+##   Import zombies  runs ZombieImporter.import_models() (the same as
+##                   tools/import_zombies.gd): models in zombies/models/
+##                   become variants in the roster.
+##   Cell height / In-game scale  the sprite size settings (see below). They
+##                   start from the saved bake, so they stay as you left them.
+##   Bake and save   photographs every model and saves BAKED_PATH.
+## Do that whenever you add or change a model or want another sprite size.
+## The settings are saved in the bake, and the horde sizes its billboards and
+## far triangles from it. The game never bakes by itself: it uses the saved
+## bake and warns in the Output panel if it looks out of date.
 ##
-## While it works, the Status overlay (a CanvasLayer in the scene, so its look
-## can be edited) shows the model, view and pass being captured, a progress
-## bar, and a preview of the latest shot. The same lines go to the Output
-## panel. When run on its own it ends on "Done", with the window left open
-## until you close it (or set bolQuitWhenDone).
+## The screen lives in the scene (the Status CanvasLayer), so its look can be
+## edited. While baking it shows the model, view and pass being captured, a
+## progress bar, and a preview of the latest shot. The same lines go to the
+## Output panel. For a bake from the command line, set bolBakeOnStart (and
+## bolQuitWhenDone), or pass -- --bake.
 
 signal baked(result: SpriteBake)
 
@@ -72,7 +77,10 @@ const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 @export_group("")
 ## Compress the sheets to S3TC: colour as DXT5, normals as DXT1.
 @export var bolCompress := true
-## Close the window as soon as a stand-alone bake has been saved.
+## Bake and save straight away when the scene is run on its own, without
+## waiting for the Bake button (also: run with -- --bake).
+@export var bolBakeOnStart := false
+## Close the window as soon as a bake started by bolBakeOnStart is saved.
 @export var bolQuitWhenDone := false
 
 @onready var nodViewport: SubViewport = $SubViewport
@@ -83,7 +91,15 @@ var _resBakeMaterial: ShaderMaterial
 var _nodStatusLabel: Label
 var _nodProgressBar: ProgressBar
 var _nodPreview: TextureRect
+var _nodCellHeightSpin: SpinBox
+var _nodScaleSpin: SpinBox
+var _nodCellSizeLabel: Label
+var _nodWorldSizeLabel: Label
+var _nodSavedLabel: Label
+var _nodImportButton: Button
+var _nodBakeButton: Button
 var _fltLastPrinted := -1.0
+var _bolBusy := false
 
 
 var _intCellW := 64
@@ -91,30 +107,50 @@ var _intCellH := DEFAULT_CELL_HEIGHT
 
 
 func _ready() -> void:
-	_intCellH = intCellHeight
-	_intCellW = cell_width(intCellHeight)
-	nodViewport.size = Vector2i(_intCellW, _intCellH)
 	nodCamera.size = CAPTURE_H
 	nodCamera.keep_aspect = Camera3D.KEEP_HEIGHT
 	nodCamera.position = Vector3(0.0, CAPTURE_H * 0.5, 5.0)
+	var bolStandAlone := get_tree().current_scene == self
+	if bolStandAlone:
+		_load_saved_settings()
+	_apply_cell_size()
 	_setup_status()
-	if get_tree().current_scene == self:
-		# Run on its own: bake, save, then say so.
-		var resResult: SpriteBake = await bake()
-		if resResult:
-			_set_status("Saving to %s ..." % BAKED_PATH, 1.0)
-			await RenderingServer.frame_post_draw
-			DirAccess.make_dir_recursive_absolute(BAKED_PATH.get_base_dir())
-			var intError := ResourceSaver.save(resResult, BAKED_PATH)
-			if intError == OK:
-				_set_status("Done. Baked %d zombie model(s) and saved them to %s (%.0f KB).\nYou can close this window." % [
-					resResult.resLayerArray.size(), BAKED_PATH, resResult.size_bytes() / 1024.0], 1.0)
-			else:
-				_set_status("FAILED to save %s: %s" % [BAKED_PATH, error_string(intError)], 1.0)
+	if not bolStandAlone:
+		return
+	_setup_controls()
+	if get_window():
+		get_window().title = "Sprite baker"
+	if bolBakeOnStart or "--bake" in OS.get_cmdline_user_args():
+		await bake_and_save()
 		if bolQuitWhenDone or DisplayServer.get_name() == "headless":
 			get_tree().quit()
-		elif get_window():
-			get_window().title = "Sprite baker: finished"
+	else:
+		_set_status("Ready. Import zombies after adding or changing models, then Bake and save.", 0.0)
+
+
+## Bake with the current settings and save to BAKED_PATH. Returns true if
+## it was saved.
+func bake_and_save() -> bool:
+	_set_busy(true)
+	var resResult: SpriteBake = await bake()
+	var bolSaved := false
+	if resResult:
+		_set_status("Saving to %s ..." % BAKED_PATH, 1.0)
+		await RenderingServer.frame_post_draw
+		DirAccess.make_dir_recursive_absolute(BAKED_PATH.get_base_dir())
+		var intError := ResourceSaver.save(resResult, BAKED_PATH)
+		if intError == OK:
+			bolSaved = true
+			_set_status("Done. Baked %d zombie model(s) at %d x %d px and saved them to %s (%.0f KB)." % [
+				resResult.resLayerArray.size(), resResult.intCellWidth, resResult.intCellHeight,
+				BAKED_PATH, resResult.size_bytes() / 1024.0], 1.0)
+		else:
+			_set_status("FAILED to save %s: %s" % [BAKED_PATH, error_string(intError)], 1.0)
+	if get_window() and get_tree().current_scene == self:
+		get_window().title = "Sprite baker"
+	_update_saved_label()
+	_set_busy(false)
+	return bolSaved
 
 
 ## Cell width in pixels for a cell intHeight pixels tall.
@@ -122,35 +158,29 @@ static func cell_width(intHeight: int) -> int:
 	return maxi(roundi(intHeight * CELL_ASPECT), 1)
 
 
-## True if resBake was made for this roster with the current layout and the
-## Sprite size settings saved on sprite_baker.tscn.
-static func matches(resBake: SpriteBake, resRosterIn: ZombieRoster) -> bool:
-	if resBake == null or resRosterIn == null:
-		return false
-	var intCount := resRosterIn.appearance_count()
-	if resBake.resLayerArray.size() != intCount or resBake.resNormalLayerArray.size() != intCount or intCount == 0:
-		return false
+## Why resBake can't be used at all ("" if it can): missing, empty, or its
+## sheets don't fit its own cell size.
+static func unusable_reason(resBake: SpriteBake) -> String:
+	if resBake == null:
+		return "there is no saved bake"
+	if resBake.resLayerArray.is_empty() or resBake.resLayerArray.size() != resBake.resNormalLayerArray.size():
+		return "the saved bake has no sprite sheets"
 	var resImage := resBake.resLayerArray[0]
 	if resImage.get_width() != resBake.intCellWidth * COLS or resImage.get_height() != resBake.intCellHeight * ROWS:
-		return false
-	var dicSettings := scene_settings()
-	return resBake.intCellHeight == dicSettings.intCellHeight \
-			and is_equal_approx(resBake.fltSpriteHeight, CAPTURE_H * dicSettings.fltSpriteScale)
+		return "the saved bake's sheets are %d x %d px, which doesn't fit its %d x %d px cells" % [
+			resImage.get_width(), resImage.get_height(), resBake.intCellWidth, resBake.intCellHeight]
+	return ""
 
 
-## The Sprite size settings saved on sprite_baker.tscn (or the defaults),
-## read without instancing the scene.
-static func scene_settings() -> Dictionary:
-	var dicSettings := {"intCellHeight": DEFAULT_CELL_HEIGHT, "fltSpriteScale": 1.0}
-	var resScene := load("res://zombies/sprite_baker.tscn") as PackedScene
-	if resScene == null:
-		return dicSettings
-	var objState := resScene.get_state()
-	for intProperty in objState.get_node_property_count(0):
-		var strName := objState.get_node_property_name(0, intProperty)
-		if dicSettings.has(strName):
-			dicSettings[strName] = objState.get_node_property_value(0, intProperty)
-	return dicSettings
+## A note if resBake is usable but out of date for this roster ("" if not).
+## Zombie models the bake doesn't have use its last model's sprites.
+static func stale_reason(resBake: SpriteBake, resRosterIn: ZombieRoster) -> String:
+	if resBake == null or resRosterIn == null:
+		return ""
+	var intCount := resRosterIn.appearance_count()
+	if resBake.resLayerArray.size() != intCount:
+		return "the saved bake has %d zombie model(s) but the roster has %d" % [resBake.resLayerArray.size(), intCount]
+	return ""
 
 
 ## Photograph every model. Returns null when nothing can be rendered
@@ -161,10 +191,12 @@ func bake() -> SpriteBake:
 		baked.emit(null)
 		return null
 	if resRoster == null or resRoster.resVariantArray.is_empty():
-		_set_status("Nothing to bake: the roster has no zombie models. Run tools/import_zombies.gd first.", 0.0)
+		_set_status("Nothing to bake: the roster has no zombie models. Press Import zombies first.", 0.0)
 		baked.emit(null)
 		return null
 
+	_apply_cell_size()
+	await RenderingServer.frame_post_draw
 	_resBakeMaterial = ShaderMaterial.new()
 	_resBakeMaterial.shader = BAKE_SHADER
 	var resResult := SpriteBake.new()
@@ -337,6 +369,115 @@ func _set_status(strText: String, fltProgress: float) -> void:
 		print("[SpriteBaker %3d%%] %s" % [roundi(fltProgress * 100.0), strText.replace("\n", " ")])
 
 
+## Start the settings from the saved bake, so the screen shows what the game
+## uses. Without a saved bake the Inspector values stay.
+func _load_saved_settings() -> void:
+	if not ResourceLoader.exists(BAKED_PATH):
+		return
+	var resSaved := load(BAKED_PATH) as SpriteBake
+	if resSaved == null or unusable_reason(resSaved) != "":
+		return
+	intCellHeight = resSaved.intCellHeight
+	fltSpriteScale = resSaved.fltSpriteHeight / CAPTURE_H
+
+
+func _apply_cell_size() -> void:
+	_intCellH = intCellHeight
+	_intCellW = cell_width(intCellHeight)
+	nodViewport.size = Vector2i(_intCellW, _intCellH)
+
+
+## Hook up the screen's controls (built into the scene under Status/Panel/Box,
+## or added here if the scene doesn't have them).
+func _setup_controls() -> void:
+	var nodBox := get_node_or_null("Status/Panel/Box") as VBoxContainer
+	if nodBox == null:
+		return
+	if nodBox.get_node_or_null("Settings") == null:
+		build_controls(nodBox, null)
+	_nodCellHeightSpin = nodBox.get_node_or_null("Settings/CellHeight") as SpinBox
+	_nodScaleSpin = nodBox.get_node_or_null("Settings/Scale") as SpinBox
+	_nodCellSizeLabel = nodBox.get_node_or_null("Settings/CellSize") as Label
+	_nodWorldSizeLabel = nodBox.get_node_or_null("Settings/WorldSize") as Label
+	_nodSavedLabel = nodBox.get_node_or_null("SavedLabel") as Label
+	_nodImportButton = nodBox.get_node_or_null("Buttons/ImportButton") as Button
+	_nodBakeButton = nodBox.get_node_or_null("Buttons/BakeButton") as Button
+	if _nodCellHeightSpin:
+		_nodCellHeightSpin.set_value_no_signal(intCellHeight)
+		_nodCellHeightSpin.value_changed.connect(_on_settings_changed)
+	if _nodScaleSpin:
+		_nodScaleSpin.set_value_no_signal(fltSpriteScale)
+		_nodScaleSpin.value_changed.connect(_on_settings_changed)
+	if _nodImportButton:
+		_nodImportButton.pressed.connect(_on_import_pressed)
+	if _nodBakeButton:
+		_nodBakeButton.pressed.connect(_on_bake_pressed)
+	_on_settings_changed(0.0)
+	_update_saved_label()
+
+
+func _on_settings_changed(_fltValue: float) -> void:
+	if _nodCellHeightSpin:
+		intCellHeight = roundi(_nodCellHeightSpin.value)
+	if _nodScaleSpin:
+		fltSpriteScale = _nodScaleSpin.value
+	var intWidth := cell_width(intCellHeight)
+	if _nodCellSizeLabel:
+		_nodCellSizeLabel.text = "%d x %d px per cell (sheet %d x %d)" % [intWidth, intCellHeight, intWidth * COLS, intCellHeight * ROWS]
+	if _nodWorldSizeLabel:
+		var fltHeight := CAPTURE_H * fltSpriteScale
+		_nodWorldSizeLabel.text = "%.2f x %.2f m in game" % [fltHeight * intWidth / intCellHeight, fltHeight]
+
+
+func _on_import_pressed() -> void:
+	if _bolBusy:
+		return
+	_set_busy(true)
+	_set_status("Importing zombie models from %s ..." % ZombieImporter.MODELS_DIR, 0.0)
+	await RenderingServer.frame_post_draw
+	var strReport := ZombieImporter.import_models()
+	print(strReport)
+	resRoster = ResourceLoader.load(ZombieImporter.ROSTER_PATH, "", ResourceLoader.CACHE_MODE_REPLACE_DEEP) as ZombieRoster
+	var intCount := resRoster.appearance_count() if resRoster else 0
+	_set_status("Imported %d zombie model(s). Press Bake and save to update the sprites.\n%s" % [intCount, strReport], 1.0)
+	_update_saved_label()
+	_set_busy(false)
+
+
+func _on_bake_pressed() -> void:
+	if _bolBusy:
+		return
+	await bake_and_save()
+
+
+func _set_busy(bolBusy: bool) -> void:
+	_bolBusy = bolBusy
+	for nodControl: Control in [_nodImportButton, _nodBakeButton]:
+		if nodControl:
+			nodControl.disabled = bolBusy
+	for nodSpin: SpinBox in [_nodCellHeightSpin, _nodScaleSpin]:
+		if nodSpin:
+			nodSpin.editable = not bolBusy
+
+
+func _update_saved_label() -> void:
+	if _nodSavedLabel == null:
+		return
+	var resSaved: SpriteBake = null
+	if ResourceLoader.exists(BAKED_PATH):
+		resSaved = ResourceLoader.load(BAKED_PATH, "", ResourceLoader.CACHE_MODE_REPLACE) as SpriteBake
+	var strReason := unusable_reason(resSaved)
+	if strReason != "":
+		_nodSavedLabel.text = "Saved bake: none usable (%s)." % strReason
+		return
+	var strText := "Saved bake: %d model(s), %d x %d px, scale %.2f." % [resSaved.resLayerArray.size(),
+			resSaved.intCellWidth, resSaved.intCellHeight, resSaved.fltSpriteHeight / CAPTURE_H]
+	var strStale := stale_reason(resSaved, resRoster)
+	if strStale != "":
+		strText += " Out of date: %s." % strStale
+	_nodSavedLabel.text = strText
+
+
 ## Find the Status overlay in the scene; build a default one only if the
 ## scene doesn't have it.
 func _setup_status() -> void:
@@ -383,3 +524,72 @@ static func build_status_ui(nodBaker: Node, bolOwned: bool) -> void:
 	if bolOwned:
 		for nodOwned: Node in [nodStatus, nodPanel, nodBox, nodLabel, nodBar, nodPreview]:
 			nodOwned.owner = nodBaker
+	build_controls(nodBox, nodBaker if bolOwned else null)
+
+
+## Adds the baker screen's controls to the top of nodBox (the Status box):
+## Title, Settings (cell height and scale, with the sizes they give),
+## Buttons (Import zombies, Bake and save) and SavedLabel. With nodOwner set
+## they are owned by it, so they save into its scene.
+static func build_controls(nodBox: Node, nodOwner: Node) -> void:
+	var nodTitle := Label.new()
+	nodTitle.name = "Title"
+	nodTitle.text = "Zombie sprite baker"
+	nodTitle.add_theme_font_size_override("font_size", 20)
+	var nodSettings := GridContainer.new()
+	nodSettings.name = "Settings"
+	nodSettings.columns = 3
+	var nodCellHeightLabel := Label.new()
+	nodCellHeightLabel.name = "CellHeightLabel"
+	nodCellHeightLabel.text = "Cell height"
+	var nodCellHeight := SpinBox.new()
+	nodCellHeight.name = "CellHeight"
+	nodCellHeight.min_value = 32
+	nodCellHeight.max_value = 512
+	nodCellHeight.step = 1
+	nodCellHeight.value = DEFAULT_CELL_HEIGHT
+	nodCellHeight.suffix = "px"
+	nodCellHeight.tooltip_text = "Pixels per sprite cell, top to bottom. The width follows at 2:3."
+	var nodCellSize := Label.new()
+	nodCellSize.name = "CellSize"
+	var nodScaleLabel := Label.new()
+	nodScaleLabel.name = "ScaleLabel"
+	nodScaleLabel.text = "In-game scale"
+	var nodScale := SpinBox.new()
+	nodScale.name = "Scale"
+	nodScale.min_value = 0.25
+	nodScale.max_value = 4.0
+	nodScale.step = 0.01
+	nodScale.value = 1.0
+	nodScale.tooltip_text = "How big the sprites are drawn in game, height and width together. 1 matches the 3D zombie."
+	var nodWorldSize := Label.new()
+	nodWorldSize.name = "WorldSize"
+	for nodChild: Node in [nodCellHeightLabel, nodCellHeight, nodCellSize, nodScaleLabel, nodScale, nodWorldSize]:
+		nodSettings.add_child(nodChild)
+	var nodButtons := HBoxContainer.new()
+	nodButtons.name = "Buttons"
+	var nodImport := Button.new()
+	nodImport.name = "ImportButton"
+	nodImport.text = "Import zombies"
+	nodImport.tooltip_text = "Turn the models in zombies/models/ into roster variants (tools/import_zombies.gd)."
+	var nodBake := Button.new()
+	nodBake.name = "BakeButton"
+	nodBake.text = "Bake and save"
+	nodBake.tooltip_text = "Photograph every model at the size above and save the sprites the game uses."
+	nodButtons.add_child(nodImport)
+	nodButtons.add_child(nodBake)
+	var nodSaved := Label.new()
+	nodSaved.name = "SavedLabel"
+	nodSaved.custom_minimum_size = Vector2(520.0, 0.0)
+	nodSaved.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var nodAddArray: Array[Node] = [nodTitle, nodSettings, nodButtons, nodSaved]
+	for intIndex in nodAddArray.size():
+		nodBox.add_child(nodAddArray[intIndex])
+		nodBox.move_child(nodAddArray[intIndex], intIndex)
+	if nodOwner:
+		var nodOwnedArray: Array[Node] = []
+		nodOwnedArray.append_array(nodAddArray)
+		nodOwnedArray.append_array(nodSettings.get_children())
+		nodOwnedArray.append_array(nodButtons.get_children())
+		for nodOwned in nodOwnedArray:
+			nodOwned.owner = nodOwner

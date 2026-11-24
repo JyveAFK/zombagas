@@ -41,7 +41,6 @@ const SHOVE_MAX_SPEED := 4.0
 const VELOCITY_RESPONSE := 5.0
 
 const ZOMBIE_SCENE := preload("res://zombies/zombie.tscn")
-const BAKER_SCENE := preload("res://zombies/sprite_baker.tscn")
 
 ## Dithered cross-fades between tiers (no alpha blending, see
 ## shaders/zombie_dither.gdshaderinc), timed by fltNearFadeTime and
@@ -250,7 +249,7 @@ func _ready() -> void:
 	set_count(intInitialCount)
 	objFlow.request_target(_player_xz())
 
-	_load_or_bake_sprites()
+	_load_sprites()
 	_bake_terrain()
 
 
@@ -295,21 +294,23 @@ static func box_footprints(nodRoot: Node) -> Array[Rect2]:
 	return objRectArray
 
 
-## Use the saved bake if it matches the roster, otherwise bake in memory.
-func _load_or_bake_sprites() -> void:
+## Use the saved bake (zombies/sprite_baker.tscn makes it). The game never
+## bakes by itself: without a usable bake only the 3D zombies are drawn, and
+## an out-of-date one is still used, with a warning.
+func _load_sprites() -> void:
+	var resSaved: SpriteBake = null
 	if ResourceLoader.exists(SpriteBaker.BAKED_PATH):
-		var resSaved := load(SpriteBaker.BAKED_PATH) as SpriteBake
-		if SpriteBaker.matches(resSaved, resRoster):
-			_on_baked(resSaved)
-			dicStats.atlas = "loaded"
-			return
-		push_warning("Saved zombie sprites don't match the roster or the sprite size settings; baking at startup. Run zombies/sprite_baker.tscn to fix.")
-	var nodBaker := BAKER_SCENE.instantiate() as SpriteBaker
-	nodBaker.resRoster = resRoster
-	add_child(nodBaker)
-	var resResult: SpriteBake = await nodBaker.bake()
-	nodBaker.queue_free()
-	_on_baked(resResult)
+		resSaved = load(SpriteBaker.BAKED_PATH) as SpriteBake
+	var strReason := SpriteBaker.unusable_reason(resSaved)
+	if strReason != "":
+		push_warning("Zombie sprites not loaded: %s. Run zombies/sprite_baker.tscn (F6) and press Bake and save." % strReason)
+		_on_baked(null)
+		return
+	var strStale := SpriteBaker.stale_reason(resSaved, resRoster)
+	if strStale != "":
+		push_warning("Zombie sprites may be out of date: %s. Run zombies/sprite_baker.tscn (F6) and press Bake and save." % strStale)
+	_on_baked(resSaved)
+	dicStats.atlas = "loaded" if strStale == "" else "loaded (out of date)"
 
 
 func _exit_tree() -> void:
