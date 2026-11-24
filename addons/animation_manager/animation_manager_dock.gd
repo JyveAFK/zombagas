@@ -15,9 +15,14 @@ extends EditorDock
 ##            in the scene's "tagged" animation library. Remove takes the
 ##            selected ones back off. "Bake options" sets the optimizer,
 ##            immutable-track removal and compression used when assigning.
+## Each column has a fold button (left of its title) that shrinks it to a
+## thin strip; click the strip to open it again. Which columns are folded is
+## remembered per project.
 
 const SOURCE_FILTERS: Array[String] = ["*.fbx ; FBX", "*.glb, *.gltf ; glTF", "*.blend ; Blender", "*.tscn, *.scn ; Scene"]
 const SCENE_FILTERS: Array[String] = ["*.tscn, *.scn ; Scene", "*.fbx, *.glb, *.gltf, *.blend ; Imported model"]
+## Where folded columns are remembered (editor project metadata).
+const FOLD_SECTION := "animation_manager"
 
 var _nodClipTree: Tree
 var _nodTypeFilter: OptionButton
@@ -39,6 +44,8 @@ var _nodBakeFold: FoldableContainer
 var _nodPreview: AnimationPreview
 ## What the confirm dialog will do when OK is pressed.
 var _cllConfirmed := Callable()
+## The foldable column wrappers, in order.
+var _nodFoldArray: Array[HBoxContainer] = []
 
 ## The model being looked at (an instance, freed when another is picked).
 var _nodSource: Node
@@ -56,20 +63,20 @@ func _init() -> void:
 	# Extract | Preview | Clips | Assign: import, manage, then assign
 	var nodExtract := _build_extract()
 	nodExtract.custom_minimum_size.x = 420
-	nodColumns.add_child(nodExtract)
+	nodColumns.add_child(_foldable(nodExtract, "Extract"))
 	var nodMiddle := HSplitContainer.new()
 	nodMiddle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodColumns.add_child(nodMiddle)
 	_nodPreview = AnimationPreview.new()
 	_nodPreview.hit_time_set.connect(_on_hit_time_set)
-	nodMiddle.add_child(_nodPreview)
+	nodMiddle.add_child(_foldable(_nodPreview, "Preview"))
 	var nodRight := HSplitContainer.new()
 	nodRight.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodMiddle.add_child(nodRight)
 	var nodClips := _build_clips()
 	nodClips.custom_minimum_size.x = 420
-	nodRight.add_child(nodClips)
-	nodRight.add_child(_build_assign())
+	nodRight.add_child(_foldable(nodClips, "Clips"))
+	nodRight.add_child(_foldable(_build_assign(), "Assign"))
 	_nodFileDialog = EditorFileDialog.new()
 	_nodFileDialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
 	_nodFileDialog.access = EditorFileDialog.ACCESS_RESOURCES
@@ -85,6 +92,10 @@ func _init() -> void:
 
 func _ready() -> void:
 	refresh_clips()
+	var objSettings := EditorInterface.get_editor_settings()
+	for nodPanel in _nodFoldArray:
+		if bool(objSettings.get_project_metadata(FOLD_SECTION, "folded_" + String(nodPanel.get_meta(&"fold_name")), false)):
+			_set_folded(nodPanel, true, false)
 
 
 func _exit_tree() -> void:
@@ -92,6 +103,70 @@ func _exit_tree() -> void:
 
 
 # --- layout ------------------------------------------------------------------------
+
+## Wraps a column so it can fold sideways to a thin strip: a fold button
+## goes in front of its title (the column's first child), and the strip,
+## shown while folded, spells strName downwards and opens it again.
+func _foldable(nodContent: Control, strName: String) -> HBoxContainer:
+	var nodPanel := HBoxContainer.new()
+	nodPanel.name = strName + "Fold"
+	nodPanel.size_flags_horizontal = nodContent.size_flags_horizontal
+	nodPanel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	nodPanel.set_meta(&"fold_name", strName)
+	nodPanel.set_meta(&"open_flags", nodContent.size_flags_horizontal)
+	nodContent.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var nodStrip := Button.new()
+	nodStrip.name = "Strip"
+	nodStrip.flat = true
+	var strLetterArray := PackedStringArray(["\u25B6"])
+	for intLetter in strName.length():
+		strLetterArray.append(strName[intLetter])
+	nodStrip.text = "\n".join(strLetterArray)
+	nodStrip.tooltip_text = "Open the %s column" % strName
+	nodStrip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	nodStrip.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nodStrip.visible = false
+	nodStrip.pressed.connect(_set_folded.bind(nodPanel, false))
+	nodPanel.add_child(nodStrip)
+	nodPanel.add_child(nodContent)
+	# the fold button, in a row with the title
+	var nodTitle := nodContent.get_child(0) as Control
+	var nodTitleRow := HBoxContainer.new()
+	nodContent.add_child(nodTitleRow)
+	nodContent.move_child(nodTitleRow, 0)
+	var nodFold := Button.new()
+	nodFold.flat = true
+	nodFold.text = "\u25C0"
+	nodFold.tooltip_text = "Fold the %s column away to the side" % strName
+	nodFold.pressed.connect(_set_folded.bind(nodPanel, true))
+	nodTitleRow.add_child(nodFold)
+	nodTitle.reparent(nodTitleRow, false)
+	_nodFoldArray.append(nodPanel)
+	return nodPanel
+
+
+## Fold a column to its strip or open it again, and let the columns
+## around it take up (or give back) the room.
+func _set_folded(nodPanel: HBoxContainer, bolFolded: bool, bolRemember := true) -> void:
+	(nodPanel.get_child(0) as Control).visible = bolFolded
+	(nodPanel.get_child(1) as Control).visible = not bolFolded
+	nodPanel.size_flags_horizontal = Control.SIZE_FILL if bolFolded else int(nodPanel.get_meta(&"open_flags"))
+	# the splits above it: they expand if anything in them still does, and
+	# their divider goes back to the start so a folded column shrinks right down
+	var nodParent := nodPanel.get_parent()
+	while nodParent is HSplitContainer:
+		var nodSplit := nodParent as HSplitContainer
+		var bolExpand := false
+		for nodChild in nodSplit.get_children():
+			if nodChild is Control and ((nodChild as Control).size_flags_horizontal & Control.SIZE_EXPAND) != 0:
+				bolExpand = true
+		nodSplit.split_offset = 0
+		var nodAbove := nodSplit.get_parent()
+		if nodAbove is HSplitContainer:
+			nodSplit.size_flags_horizontal = Control.SIZE_EXPAND_FILL if bolExpand else Control.SIZE_FILL
+		nodParent = nodAbove
+	if bolRemember:
+		EditorInterface.get_editor_settings().set_project_metadata(FOLD_SECTION, "folded_" + String(nodPanel.get_meta(&"fold_name")), bolFolded)
 
 func _column(strTitle: String) -> VBoxContainer:
 	var nodBox := VBoxContainer.new()
