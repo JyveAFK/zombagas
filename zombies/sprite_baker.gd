@@ -14,7 +14,10 @@ extends Node
 ## GROUP_ALPHA + group * GROUP_ALPHA_STEP is solid with that group (DXT5
 ## keeps alpha far more exactly than colour, so the groups survive
 ## compression). Each sheet is COLS x ROWS cells, each intCellHeight pixels
-## tall and cell_width() wide (2:3, width:height):
+## tall and cell_width() wide (about 2:3, width:height). Both are kept even,
+## so every sheet side is a multiple of 4: S3TC compression works in 4 x 4
+## blocks and would otherwise pad the sheet, which then no longer lines up
+## with its cells.
 ##   row 0: front walk cycle (FRAMES cells), side view, rear view
 ##   row 1: off-angle walk cycle (FRAMES cells), FAR_POSES reaching poses
 ## The off-angle and side views are mirrored in the shader for the other side.
@@ -65,14 +68,34 @@ const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
 
 @export_group("Sprite size")
-## Pixels per sprite cell, top to bottom. The width follows at 2:3 (96 gives
-## 64 x 96). Higher is sharper up close but costs memory (each sheet is
-## 10 x 2 cells, per model, colour and normals).
-@export_range(32, 512, 1, "suffix:px") var intCellHeight := DEFAULT_CELL_HEIGHT
+## Pixels per sprite cell, top to bottom. The width follows at about 2:3
+## (96 gives 64 x 96, 128 gives 86 x 128). Odd values are rounded up to even.
+## Higher is sharper up close but costs memory (each sheet is 10 x 2 cells,
+## per model, colour and normals).
+@export_range(32, 512, 2, "suffix:px") var intCellHeight := DEFAULT_CELL_HEIGHT
 ## How big the sprites are drawn in game, height and width together: 1 is the
 ## same size as the 3D zombie, 1.1 is 10% bigger. Doesn't change the
 ## pictures, only how large the billboards and far triangles are.
 @export_range(0.25, 4.0, 0.01) var fltSpriteScale := 1.0
+
+@export_group("Anti-aliasing")
+## These only affect the bake: the baker draws into its own SubViewport, so
+## the project's and the editor viewport's anti-aliasing settings don't
+## reach it. Rebake after changing them.
+##
+## Render each shot this many times bigger and shrink it to the cell size,
+## averaging the pixels: smooths edges and also the texture detail inside the
+## zombie (which MSAA can't). 2 = 4 samples per pixel, 3 = 9, 4 = 16. Costs
+## bake time only, not game memory.
+@export_range(1, 4, 1, "suffix:x") var intSupersample := 2
+## Multisample anti-aliasing on the bake viewport: smooths the outline and
+## edges between parts of the model.
+@export var enmMsaa: Viewport.MSAA = Viewport.MSAA_4X
+## Screen-space anti-aliasing on the bake viewport (FXAA blurs a little,
+## SMAA is sharper). It works on the finished picture, so it can soften the
+## baked normals and tint-group borders slightly; supersampling is usually
+## the better choice.
+@export var enmScreenSpaceAa: Viewport.ScreenSpaceAA = Viewport.SCREEN_SPACE_AA_DISABLED
 
 @export_group("")
 ## Compress the sheets to S3TC: colour as DXT5, normals as DXT1.
@@ -153,9 +176,16 @@ func bake_and_save() -> bool:
 	return bolSaved
 
 
-## Cell width in pixels for a cell intHeight pixels tall.
+## Cell height actually used for a requested height: even, so the
+## two-row sheets are a multiple of 4 pixels tall.
+static func cell_height(intHeight: int) -> int:
+	return maxi(intHeight + intHeight % 2, 2)
+
+
+## Cell width in pixels for a cell intHeight pixels tall: the nearest even
+## number to 2:3, so the ten-column sheets are a multiple of 4 pixels wide.
 static func cell_width(intHeight: int) -> int:
-	return maxi(roundi(intHeight * CELL_ASPECT), 1)
+	return maxi(roundi(cell_height(intHeight) * CELL_ASPECT * 0.5) * 2, 2)
 
 
 ## Why resBake can't be used at all ("" if it can): missing, empty, or its
@@ -167,7 +197,8 @@ static func unusable_reason(resBake: SpriteBake) -> String:
 		return "the saved bake has no sprite sheets"
 	var resImage := resBake.resLayerArray[0]
 	if resImage.get_width() != resBake.intCellWidth * COLS or resImage.get_height() != resBake.intCellHeight * ROWS:
-		return "the saved bake's sheets are %d x %d px, which doesn't fit its %d x %d px cells" % [
+		return ("the saved bake's sheets are %d x %d px, which doesn't fit its %d x %d px cells"
+				+ " (made by an older baker that allowed odd cell sizes; baking again fixes it)") % [
 			resImage.get_width(), resImage.get_height(), resBake.intCellWidth, resBake.intCellHeight]
 	return ""
 
@@ -243,7 +274,7 @@ func bake() -> SpriteBake:
 				_set_status("Model %d of %d (%s): %s, %s pass" % [intModel + 1, intModelCount, strModelName,
 						objShot[4], "colour" if intPass == 0 else "normal"], fltDone * fltCaptureShare)
 				_resBakeMaterial.set_shader_parameter("normal_pass", intPass == 1)
-				if not await _capture(resAlbedo if intPass == 0 else resNormal, objShot[0]):
+				if not await _capture(resAlbedo if intPass == 0 else resNormal, objShot[0], intPass == 1):
 					_set_status("FAILED: the viewport returned no image for model %d (%s), %s." % [
 							intModel + 1, strModelName, objShot[4]], fltDone * fltCaptureShare)
 					baked.emit(null)
@@ -328,13 +359,13 @@ func _calibrate() -> bool:
 	nodZombie.visible = true
 	if resImage == null or resImage.is_empty():
 		return false
-	var vc2Centre := Vector2i(floori(_intCellW * 0.5), floori(_intCellH * 0.5))
+	var vc2Centre := Vector2i(floori(resImage.get_width() * 0.5), floori(resImage.get_height() * 0.5))
 	var fltRed := resImage.get_pixel(vc2Centre.x, vc2Centre.y).r
 	_resBakeMaterial.set_shader_parameter("output_to_srgb", absf(fltRed - 0.5) < 0.1)
 	return true
 
 
-func _capture(resAtlas: Image, objCell: Vector2i) -> bool:
+func _capture(resAtlas: Image, objCell: Vector2i, bolNormalPass: bool) -> bool:
 	# two frames so the new pose is surely in the captured image
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
@@ -342,8 +373,59 @@ func _capture(resAtlas: Image, objCell: Vector2i) -> bool:
 	if resImage == null or resImage.is_empty():
 		return false
 	resImage.convert(Image.FORMAT_RGBA8)
+	if intSupersample > 1:
+		resImage = _downsample(resImage, intSupersample, bolNormalPass)
 	resAtlas.blit_rect(resImage, Rect2i(0, 0, _intCellW, _intCellH), objCell * Vector2i(_intCellW, _intCellH))
 	return true
+
+
+## Shrink a supersampled shot by intFactor, averaging each intFactor x
+## intFactor block. Alpha is the share of covered samples; colour (or the
+## normal) is averaged over the covered samples only, so the transparent
+## background doesn't darken the edges. In the normal pass blue holds the
+## tint group (group / 3), which mustn't be blended: it takes the group
+## most of the covered samples have.
+func _downsample(resImage: Image, intFactor: int, bolNormalPass: bool) -> Image:
+	var intInW := resImage.get_width()
+	var intOutW := ceili(float(intInW) / intFactor)
+	var intOutH := ceili(float(resImage.get_height()) / intFactor)
+	var bytInArray := resImage.get_data()
+	var bytOutArray := PackedByteArray()
+	bytOutArray.resize(intOutW * intOutH * 4)
+	var intSamples := intFactor * intFactor
+	var intGroupCountArray := PackedInt32Array([0, 0, 0, 0])
+	for intOutY in intOutH:
+		for intOutX in intOutW:
+			var fltR := 0.0
+			var fltG := 0.0
+			var fltB := 0.0
+			var fltA := 0.0
+			intGroupCountArray.fill(0)
+			for intSubY in intFactor:
+				var intRow := (intOutY * intFactor + intSubY) * intInW
+				for intSubX in intFactor:
+					var intIndex := (intRow + intOutX * intFactor + intSubX) * 4
+					var fltSampleA := bytInArray[intIndex + 3] / 255.0
+					fltR += bytInArray[intIndex] * fltSampleA
+					fltG += bytInArray[intIndex + 1] * fltSampleA
+					fltB += bytInArray[intIndex + 2] * fltSampleA
+					fltA += fltSampleA
+					if bolNormalPass and fltSampleA >= 0.5:
+						intGroupCountArray[clampi(roundi(bytInArray[intIndex + 2] * 3.0 / 255.0), 0, 3)] += 1
+			var intOut := (intOutY * intOutW + intOutX) * 4
+			if fltA > 0.0:
+				bytOutArray[intOut] = clampi(roundi(fltR / fltA), 0, 255)
+				bytOutArray[intOut + 1] = clampi(roundi(fltG / fltA), 0, 255)
+				if bolNormalPass:
+					var intBest := 0
+					for intGroup in range(1, 4):
+						if intGroupCountArray[intGroup] > intGroupCountArray[intBest]:
+							intBest = intGroup
+					bytOutArray[intOut + 2] = roundi(intBest * 255.0 / 3.0)
+				else:
+					bytOutArray[intOut + 2] = clampi(roundi(fltB / fltA), 0, 255)
+			bytOutArray[intOut + 3] = clampi(roundi(fltA * 255.0 / intSamples), 0, 255)
+	return Image.create_from_data(intOutW, intOutH, false, Image.FORMAT_RGBA8, bytOutArray)
 
 
 func _model_name(intModel: int) -> String:
@@ -375,16 +457,20 @@ func _load_saved_settings() -> void:
 	if not ResourceLoader.exists(BAKED_PATH):
 		return
 	var resSaved := load(BAKED_PATH) as SpriteBake
-	if resSaved == null or unusable_reason(resSaved) != "":
+	# Keep the size even from a bake that can't be used, so a broken bake
+	# can be redone at the size it was meant to be.
+	if resSaved == null or resSaved.intCellHeight <= 0:
 		return
-	intCellHeight = resSaved.intCellHeight
+	intCellHeight = cell_height(resSaved.intCellHeight)
 	fltSpriteScale = resSaved.fltSpriteHeight / CAPTURE_H
 
 
 func _apply_cell_size() -> void:
-	_intCellH = intCellHeight
+	_intCellH = cell_height(intCellHeight)
 	_intCellW = cell_width(intCellHeight)
-	nodViewport.size = Vector2i(_intCellW, _intCellH)
+	nodViewport.size = Vector2i(_intCellW, _intCellH) * intSupersample
+	nodViewport.msaa_3d = enmMsaa
+	nodViewport.screen_space_aa = enmScreenSpaceAa
 
 
 ## Hook up the screen's controls (built into the scene under Status/Panel/Box,
@@ -418,15 +504,16 @@ func _setup_controls() -> void:
 
 func _on_settings_changed(_fltValue: float) -> void:
 	if _nodCellHeightSpin:
-		intCellHeight = roundi(_nodCellHeightSpin.value)
+		intCellHeight = cell_height(roundi(_nodCellHeightSpin.value))
 	if _nodScaleSpin:
 		fltSpriteScale = _nodScaleSpin.value
 	var intWidth := cell_width(intCellHeight)
+	var intHeight := cell_height(intCellHeight)
 	if _nodCellSizeLabel:
-		_nodCellSizeLabel.text = "%d x %d px per cell (sheet %d x %d)" % [intWidth, intCellHeight, intWidth * COLS, intCellHeight * ROWS]
+		_nodCellSizeLabel.text = "%d x %d px per cell (sheet %d x %d)" % [intWidth, intHeight, intWidth * COLS, intHeight * ROWS]
 	if _nodWorldSizeLabel:
 		var fltHeight := CAPTURE_H * fltSpriteScale
-		_nodWorldSizeLabel.text = "%.2f x %.2f m in game" % [fltHeight * intWidth / intCellHeight, fltHeight]
+		_nodWorldSizeLabel.text = "%.2f x %.2f m in game" % [fltHeight * intWidth / intHeight, fltHeight]
 
 
 func _on_import_pressed() -> void:
@@ -546,7 +633,7 @@ static func build_controls(nodBox: Node, nodOwner: Node) -> void:
 	nodCellHeight.name = "CellHeight"
 	nodCellHeight.min_value = 32
 	nodCellHeight.max_value = 512
-	nodCellHeight.step = 1
+	nodCellHeight.step = 2
 	nodCellHeight.value = DEFAULT_CELL_HEIGHT
 	nodCellHeight.suffix = "px"
 	nodCellHeight.tooltip_text = "Pixels per sprite cell, top to bottom. The width follows at 2:3."
