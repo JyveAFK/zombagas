@@ -217,3 +217,28 @@ static func _arc(vc3From: Vector3, vc3To: Vector3) -> Basis:
 		var vc3Axis := vc3From.cross(Vector3.UP if absf(vc3From.y) < 0.9 else Vector3.RIGHT).normalized()
 		return Basis(vc3Axis, PI)
 	return Basis(Quaternion(vc3From, vc3To))
+
+
+## Remove animations (by full name, "tagged/walk") from the scene's own
+## AnimationPlayer and save their library. Only the "tagged" library is
+## touched: other libraries belong to other tools. Returns the names
+## removed; anything skipped goes in strSkippedArray.
+static func remove_assigned(nodRoot: Node, strNameArray: Array, strSkippedArray: PackedStringArray) -> PackedStringArray:
+	var strRemovedArray := PackedStringArray()
+	var nodPlayer := find_player(nodRoot)
+	if nodPlayer == null or not nodPlayer.has_animation_library(LIBRARY_NAME):
+		strSkippedArray.append_array(PackedStringArray(strNameArray))
+		return strRemovedArray
+	var resLibrary := nodPlayer.get_animation_library(LIBRARY_NAME)
+	for strFull in strNameArray:
+		var strText := String(strFull)
+		var strPrefix := String(LIBRARY_NAME) + "/"
+		var strName := StringName(strText.substr(strPrefix.length())) if strText.begins_with(strPrefix) else &""
+		if strName != &"" and resLibrary.has_animation(strName):
+			resLibrary.remove_animation(strName)
+			strRemovedArray.append(strText)
+		else:
+			strSkippedArray.append(strText)
+	if not strRemovedArray.is_empty() and resLibrary.resource_path != "" and not resLibrary.resource_path.contains("::"):
+		ResourceSaver.save(resLibrary, resLibrary.resource_path)
+	return strRemovedArray

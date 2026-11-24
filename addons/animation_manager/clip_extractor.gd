@@ -223,3 +223,50 @@ static func _bone_tracks(nodPlayer: AnimationPlayer, resAnimation: Animation) ->
 	if nodBest == null:
 		return {"skeleton": null, "count": 0, "by_bone": {}}
 	return {"skeleton": nodBest, "count": dicCountBySkeleton[nodBest], "by_bone": dicTracksBySkeleton[nodBest]}
+
+
+## A name safe to use as a clip and file name.
+static func clean_name(strName: String) -> String:
+	var strOut := strName.strip_edges().replace(" ", "_").replace("-", "_").replace(".", "_")
+	for strBad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "%"]:
+		strOut = strOut.replace(strBad, "")
+	return strOut
+
+
+## Rename a saved clip and its file (walk.tres -> new_name.tres). Returns
+## "" when done, or why not. Rigs keep the old name until it's assigned
+## to them again.
+static func rename_clip(resClip: HumanoidClip, strNewName: String) -> String:
+	var strName := clean_name(strNewName)
+	if strName == "":
+		return "the name is empty"
+	if strName == resClip.strClipName:
+		return ""
+	var strOldPath := resClip.resource_path
+	var strNewPath := AnimationManagerSettings.clips_dir().path_join(strName + ".tres")
+	if ResourceLoader.exists(strNewPath) or FileAccess.file_exists(strNewPath):
+		return "there's already a clip called " + strName
+	resClip.strClipName = strName
+	var intError := ResourceSaver.save(resClip, strNewPath)
+	if intError != OK:
+		return "couldn't save %s: %s" % [strNewPath, error_string(intError)]
+	resClip.take_over_path(strNewPath)
+	if strOldPath != "" and strOldPath != strNewPath and FileAccess.file_exists(strOldPath):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(strOldPath))
+	return ""
+
+
+## Delete a saved clip's file (to the system trash where there is one).
+## Returns "" when done, or why not.
+static func delete_clip(resClip: HumanoidClip) -> String:
+	var strPath := resClip.resource_path
+	if strPath == "" or not FileAccess.file_exists(strPath):
+		return "%s has no file" % resClip.strClipName
+	var strGlobal := ProjectSettings.globalize_path(strPath)
+	var intError := OS.move_to_trash(strGlobal)
+	if intError != OK:
+		intError = DirAccess.remove_absolute(strGlobal)
+	if intError != OK:
+		return "couldn't delete %s: %s" % [strPath, error_string(intError)]
+	resClip.resource_path = ""
+	return ""
