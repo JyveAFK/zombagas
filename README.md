@@ -19,6 +19,8 @@ A third-person melee horde game in Godot 4 (Forward+, desktop). You fight throug
 
 The player is `player/player.tscn`: collision, a `Visual` node that turns to face where you move (or where you aim while fighting), the character model with the bat in its right hand, and the over-the-shoulder camera rig (`CameraYaw` > `CameraPitch` > `SpringArm3D` > `Camera3D`). Tune the camera there. All combat numbers are constants at the top of `scripts/player.gd`.
 
+**The weapon** rides the right hand: `Visual/Model/Skeleton/RightHand` is a BoneAttachment3D on the hand bone, and under it `WeaponSocket` holds the weapon scene (`player/weapons/bat.tscn`). Wherever an animation puts the hand, the bat goes with it. To change the grip, select `WeaponSocket` and move or rotate it in the viewport (preview an animation on the `Animations` player first to see it in a real pose). To swap weapons, replace the `Bat` child with any scene whose grip is at its origin and whose length runs along +Y. When a code pose holds the arm (no clips, the barge, between clip swings), the wrist is turned so the weapon points where that pose wants it.
+
 ![A charged swing knocks a zombie flat](docs/player-combat.png)
 
 **The bat (left mouse button).**
@@ -57,10 +59,11 @@ Bones are matched to Godot's humanoid profile by name. Mixamo, Synty/Unreal and 
 
 **The player** has an `Animations` AnimationPlayer with an empty `tagged` library (`player/animations/player_tagged.tres`). Assign clips to `player/player.tscn` and they take over:
 - idle, walk and run blend by speed. Walk and run stay in step and are sped up or slowed down to match the ground speed (up to *Clip Rate Max*), so the feet don't slide.
-- the clips drive the legs always. They drive the spine and the free left arm when you're not fighting. The right arm keeps the code pose because it holds the bat.
-- a tagged attack with a hit time replaces the quick swing, and the hit lands on its hit time. The charged swing and the barge stay code poses.
+- the clips drive the legs always. They drive the spine, the right arm and the free left arm when you're not fighting.
+- Mixamo walks and runs are unarmed, so their right arm would swing the bat into the body. With the *Hold Right Arm* switch on (Player > *Weapon*), the right arm keeps the idle clip's pose while moving (or *Hold Clip*'s, e.g. a sword idle), so the bat stays out in front. The *Hold Right Arm* slider below 1 lets some of the swing back in.
+- tagged attacks with a hit time replace the quick swings and the charged swing, and the hit lands on its hit time. The barge stays a code pose.
 
-Any type the player doesn't have falls back to the code poses, so with no clips nothing changes. The choices are on the Player node in the Inspector, under *Animation Clips*: which clip to use for each type (empty = the first one tagged), attack speed, and the bat's grip direction.
+Any type the player doesn't have falls back to the code poses, so with no clips nothing changes. The choices are on the Player node in the Inspector, under *Animation Clips*: which clip to use for each type (empty = the first one tagged) and attack speed. The bat's grip is the `WeaponSocket` node.
 
 Tests: `tests/anim_retarget.gd` extracts the zombie walk, puts it on the raw ThunderRock FBX (through its x100 armature), extracts it back out and puts it on the player. It checks that every bone points the same way as the source at every frame (it does, to 0.00°). `tests/player_clips_shots.gd` gives the player the zombie's walk, idle and reach as clips and saves screenshots.
 

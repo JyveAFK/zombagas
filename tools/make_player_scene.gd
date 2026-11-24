@@ -30,9 +30,14 @@ func _initialize() -> void:
 	_add(nodPlayer, nodVisual, nodPlayer)
 	var nodModel := (load("res://player/player_model.tscn") as PackedScene).instantiate()
 	_add(nodVisual, nodModel, nodPlayer)
-	_add(nodModel, Player.make_bat(), nodPlayer)
-	for nodChild in nodModel.get_node("Bat").get_children():
-		nodChild.owner = nodPlayer
+	# the weapon rides the right hand: RightHand (BoneAttachment3D) > WeaponSocket > Bat
+	var nodSkeleton := nodModel.find_children("*", "Skeleton3D", true, false)[0] as Skeleton3D
+	var nodSocket := Player.make_weapon_socket(nodSkeleton, PlayerPose.new(nodSkeleton).bone("hand_r"))
+	nodSocket.get_parent().owner = nodPlayer
+	nodSocket.owner = nodPlayer
+	var nodBat := (load(Player.BAT_SCENE) as PackedScene).instantiate()
+	nodSocket.add_child(nodBat)
+	nodBat.owner = nodPlayer
 
 	var nodYaw := Node3D.new()
 	nodYaw.name = "CameraYaw"

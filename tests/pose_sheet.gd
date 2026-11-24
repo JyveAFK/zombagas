@@ -44,9 +44,9 @@ func _initialize() -> void:
 		var objPose := PlayerPose.new(nodSkeleton)
 		var strPose: String = POSES[intPose]
 		var dicUpper: Dictionary = POSE_TABLE[strPose]
-		var nodBat := Player.make_bat()
-		nodModel.add_child(nodBat)
-		_objModelArray.append([objPose, dicUpper, 1.0 if strPose == "RUN" else 0.0, nodBat])
+		var nodSocket := Player.make_weapon_socket(nodSkeleton, objPose.bone("hand_r"))
+		nodSocket.add_child(load(Player.BAT_SCENE).instantiate())
+		_objModelArray.append([objPose, dicUpper, 1.0 if strPose == "RUN" else 0.0, nodSocket])
 		var nodLabel := Label3D.new()
 		nodLabel.text = strPose
 		nodLabel.position = vc3Spot + Vector3(0, 2.05, 0)
@@ -65,8 +65,7 @@ func _process(_fltDelta: float) -> bool:
 	for objModel in _objModelArray:
 		var objPose: PlayerPose = objModel[0]
 		objPose.apply(objModel[1], 0.25, objModel[2], 1.0)
-		var vc3Grip := objPose.nodSkeleton.get_bone_global_pose(objPose.bone("hand_r")).origin
-		(objModel[3] as Node3D).transform = Player.bat_transform(vc3Grip, objPose.vc3BatDir)
+		Player.aim_weapon(objPose.nodSkeleton, objPose.bone("hand_r"), objModel[3], objPose.vc3BatDir, 1.0)
 	if _intFrame == 5:
 		root.get_texture().get_image().save_png(_strOut)
 		print("saved ", _strOut)

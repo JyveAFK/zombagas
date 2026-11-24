@@ -4,7 +4,9 @@ extends SceneTree
 ## standing, walking, sprinting and swinging with the reach as an attack
 ## clip. Needs a display; in a container:
 ##
-##   xvfb-run godot --fixed-fps 30 --path . --rendering-method gl_compatibility -s res://tests/player_clips_shots.gd -- <out_dir>
+##   xvfb-run godot --fixed-fps 30 --path . --rendering-method gl_compatibility -s res://tests/player_clips_shots.gd -- <out_dir> [front]
+##
+## "front" films it from the front three-quarter instead of its right side.
 ##
 ## Nothing is saved into the project: the clips go into a library in user://.
 
@@ -14,12 +16,15 @@ var _nodPlayer: Player
 var _nodCamera: Camera3D
 var _intFrame := 0
 var _strDir := "."
+var _vc3CameraOffset := Vector3(3.6, 1.2, 0.0)
 
 
 func _initialize() -> void:
 	var strArgArray := OS.get_cmdline_user_args()
 	if strArgArray.size() > 0:
 		_strDir = strArgArray[0]
+	if strArgArray.size() > 1 and strArgArray[1] == "front":
+		_vc3CameraOffset = Vector3(2.0, 1.2, -3.0)
 	var nodZombie := ClipExtractor.instantiate("res://zombies/zombie.tscn")
 	var nodZombiePlayer := ClipExtractor.list_animations(nodZombie)[0].player as AnimationPlayer
 	var resClipArray: Array = []
@@ -72,8 +77,8 @@ func _initialize() -> void:
 
 func _process(_fltDelta: float) -> bool:
 	_intFrame += 1
-	# side-on view following the player
-	_nodCamera.global_position = _nodPlayer.global_position + Vector3(3.6, 1.2, 0.0)
+	# view following the player (side-on by default)
+	_nodCamera.global_position = _nodPlayer.global_position + _vc3CameraOffset
 	_nodCamera.look_at(_nodPlayer.global_position + Vector3(0, 0.95, 0))
 	_nodCamera.make_current()
 	if _intFrame == 40:
