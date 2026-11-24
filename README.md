@@ -13,7 +13,7 @@ A third-person melee horde game in Godot 4 (Forward+, desktop). You fight throug
 
 ## Scene setup
 
-`scenes/main.tscn` holds the WorldEnvironment (sky, fog, ambient light), the Sun and the Player (an instance of `player/player.tscn`), so edit those in the editor. `main.gd` uses them and only adds defaults from `scripts/scene_defaults.gd` (or a fresh player) if one is missing. The test level and horde are still built in code.
+`scenes/main.tscn` holds everything to tweak, so edit it in the editor: the WorldEnvironment (sky, fog, ambient light), the Sun, the **Level** (Ground, Terrace, Obstacles, Objective), the Player (an instance of `player/player.tscn`) and the **Horde** node. Select Horde to change its settings in the Inspector, grouped as Links, Crowd (starting count, arena size), Level of detail (3D range and cap, the billboard-to-triangle distance, cross-fade time and width) and Behaviour. Every box collision shape under `Level/Obstacles` blocks the zombies' paths, so add, move or resize boxes there. The terrace stays walkable because it lives outside Obstacles. `main.gd` links these up, and only adds a default (from `scripts/scene_defaults.gd` or `scripts/test_level.gd`) if a node is missing.
 
 ## Player and combat
 
@@ -79,7 +79,7 @@ The simulation stays 2D, but the flow field bakes a ground height for every 1 m 
 
 ![Zombies on the terrace and stairs](docs/terrain-terrace.png)
 
-Stairs need a ramp collision shape under the visible steps (see `_add_slope` in `main.gd`); the bake then sees a smooth slope.
+Stairs need a ramp collision shape under the visible steps (see `_make_slope` in `scripts/test_level.gd`); the bake then sees a smooth slope.
 
 ## Running it
 
@@ -153,9 +153,10 @@ Variables use type-prefixed camelCase: `str` String, `int` int, `flt` float, `bo
 
 ```
 project.godot
-scenes/main.tscn            entry scene with WorldEnvironment and Sun
+scenes/main.tscn            entry scene: environment, sun, level, player, horde
 scripts/scene_defaults.gd   fallback WorldEnvironment and Sun
-scripts/main.gd             test arena, lighting, HUD, input map
+scripts/main.gd             links the scene's nodes, HUD, input map
+scripts/test_level.gd       builds the default test level (fallback / regeneration)
 scripts/player.gd           stand-in player and shoulder camera
 scripts/horde.gd            crowd simulation and tier rendering
 scripts/flow_field.gd       threaded Dijkstra flow field with height bake
@@ -176,5 +177,5 @@ shaders/zombie_dither.gdshaderinc  dithered cross-fade between tiers
 shaders/zombie_bake.gdshader       used by the sprite baker
 shaders/zombie_tint.gdshaderinc    clothing tint shared by all of them
 tests/bench_horde.gd        headless simulation benchmark
-tests/make_main_scene.gd    regenerates main.tscn if it is ever lost
+tests/make_main_scene.gd    adds any missing setup nodes to main.tscn
 ```

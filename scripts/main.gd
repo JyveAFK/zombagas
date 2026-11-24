@@ -1,15 +1,13 @@
 extends Node3D
 ## Horde prototype test arena.
 ##
-## The WorldEnvironment, sun and player (player/player.tscn) live in
-## main.tscn so they can be edited in the editor. The test level, player and horde are still built in code while
-## those systems are changing; the level can move into the scene once its
-## layout matters.
+## Everything to tweak lives in main.tscn so it can be edited in the editor:
+## the WorldEnvironment, the sun, the Level (ground, terrace, obstacle boxes,
+## objective), the Player (player/player.tscn) and the Horde (crowd size, LOD
+## distances and fades, behaviour, all in the Inspector). This script only
+## links them up, and adds a default for any that is missing. The HUD and
+## input map are made here.
 
-const ARENA_HALF := 80.0
-const START_ZOMBIES := 600
-const PLAYER_START := Vector3(0.0, 0.2, ARENA_HALF - 8.0)
-const OBJECTIVE := Vector3(0.0, 0.0, -ARENA_HALF + 8.0)
 const PLAYER_SCENE := preload("res://player/player.tscn")
 
 var nodPlayer: Player
@@ -21,7 +19,7 @@ var _fltFpsSmooth := 60.0
 func _ready() -> void:
 	_setup_input()
 	_ensure_environment()
-	var objObstacleArray := _build_level()
+	_ensure_level()
 
 	nodPlayer = get_node_or_null("Player") as Player
 	if nodPlayer == null:
@@ -29,17 +27,22 @@ func _ready() -> void:
 		nodPlayer = PLAYER_SCENE.instantiate() as Player
 		nodPlayer.name = "Player"
 		add_child(nodPlayer)
-		nodPlayer.global_position = PLAYER_START
+		nodPlayer.global_position = TestLevel.PLAYER_START
 		nodPlayer.reset_physics_interpolation()  # a teleport, not movement to smooth
 
-	nodHorde = Horde.new()
-	nodHorde.name = "Horde"
-	nodHorde.fltArenaHalf = ARENA_HALF
-	nodHorde.objObstacleArray = objObstacleArray
-	nodHorde.nodPlayer = nodPlayer
-	nodHorde.nodCamera = nodPlayer.nodCamera
-	nodHorde.intInitialCount = START_ZOMBIES
-	add_child(nodHorde)
+	nodHorde = get_node_or_null("Horde") as Horde
+	if nodHorde == null:
+		push_warning("main.tscn has no Horde; adding one with default settings.")
+		nodHorde = Horde.new()
+		nodHorde.name = "Horde"
+		nodHorde.fltArenaHalf = TestLevel.ARENA_HALF
+		nodHorde.nodObstacles = get_node_or_null("Level/Obstacles") as Node3D
+		nodHorde.nodPlayer = nodPlayer
+		add_child(nodHorde)
+	if nodHorde.nodPlayer == null:
+		nodHorde.nodPlayer = nodPlayer
+	if nodHorde.nodCamera == null:
+		nodHorde.nodCamera = nodPlayer.nodCamera
 	nodPlayer.nodHorde = nodHorde
 
 	_build_hud()
@@ -129,178 +132,14 @@ func _ensure_environment() -> void:
 		add_child(SceneDefaults.make_sun())
 
 
-## A raised terrace across the route to the objective, with a staircase on
-## its front and a ramp on its east end, to test the horde on uneven ground.
-## The horde finds heights by raycasting the collision, so nothing here is
-## special-cased: any level geometry on collision layer 1 works the same.
-## Returns the footprint to keep the random boxes clear of.
-func _build_terrace() -> Array[Rect2]:
-	var resMaterial := StandardMaterial3D.new()
-	resMaterial.albedo_color = Color(0.42, 0.4, 0.37)
-	resMaterial.roughness = 0.9
-	var fltTop := 3.0
-	# terrace block: x -35..35, z -37..-19
-	_add_box(Vector3(0, fltTop * 0.5, -28), Vector3(70, fltTop, 18), resMaterial, true)
-	# staircase down the front, centred, 10 m wide, 9 m run
-	_add_slope(Vector3(0, 0, -10), Vector3(0, fltTop, -19), 10.0, resMaterial, 10)
-	# ramp off the east end, 8 m wide, 15 m run
-	_add_slope(Vector3(50, 0, -28), Vector3(35, fltTop, -28), 8.0, resMaterial, 0)
-	return [Rect2(-35, -37, 70, 18), Rect2(-5, -19, 10, 9), Rect2(35, -32, 15, 8)]
-
-
-func _add_box(vc3Center: Vector3, vc3Size: Vector3, resMaterial: Material, bolCollide: bool) -> void:
-	var resMesh := BoxMesh.new()
-	resMesh.size = vc3Size
-	resMesh.material = resMaterial
-	var nodMesh := MeshInstance3D.new()
-	nodMesh.mesh = resMesh
-	if not bolCollide:
-		nodMesh.position = vc3Center
-		add_child(nodMesh)
+## Use the Level authored in main.tscn; build the default one if it's missing.
+func _ensure_level() -> void:
+	if get_node_or_null("Level") != null:
 		return
-	var nodBody := StaticBody3D.new()
-	nodBody.position = vc3Center
-	nodBody.add_child(nodMesh)
-	var resShape := BoxShape3D.new()
-	resShape.size = vc3Size
-	var nodCollision := CollisionShape3D.new()
-	nodCollision.shape = resShape
-	nodBody.add_child(nodCollision)
-	add_child(nodBody)
-
-
-## A walkable slope from `low` (on the ground) to `high`. Collision is always
-## a smooth ramp so the player and the horde move up it evenly; with
-## `steps` > 0 it is drawn as a staircase over that ramp.
-func _add_slope(vc3Low: Vector3, vc3High: Vector3, fltWidth: float, resMaterial: Material, intSteps: int) -> void:
-	var vc3Run := vc3High - vc3Low
-	var fltLength := vc3Run.length()
-	var trnBasis := Basis.looking_at(vc3Run.normalized(), Vector3.UP)
-	var fltThickness := 0.4
-	var nodBody := StaticBody3D.new()
-	nodBody.transform = Transform3D(trnBasis, (vc3Low + vc3High) * 0.5 - trnBasis.y * fltThickness * 0.5)
-	var resShape := BoxShape3D.new()
-	resShape.size = Vector3(fltWidth, fltThickness, fltLength)
-	var nodCollision := CollisionShape3D.new()
-	nodCollision.shape = resShape
-	nodBody.add_child(nodCollision)
-	if intSteps == 0:
-		var resMesh := BoxMesh.new()
-		resMesh.size = resShape.size
-		resMesh.material = resMaterial
-		var nodMesh := MeshInstance3D.new()
-		nodMesh.mesh = resMesh
-		nodBody.add_child(nodMesh)
-	add_child(nodBody)
-	if intSteps > 0:
-		var vc3Flat := Vector3(vc3Run.x, 0, vc3Run.z)
-		var vc3Dir := vc3Flat.normalized()
-		var fltDepth := vc3Flat.length() / intSteps
-		var vc3Side := Vector3.UP.cross(vc3Dir).normalized()
-		for intStep in intSteps:
-			var fltStepTop := vc3High.y * float(intStep + 1) / intSteps
-			var vc3Mid := vc3Low + vc3Dir * fltDepth * (intStep + 0.5)
-			var vc3Size := Vector3(fltWidth, fltStepTop, fltDepth)
-			var resMesh := BoxMesh.new()
-			resMesh.size = vc3Size
-			resMesh.material = resMaterial
-			var nodMesh := MeshInstance3D.new()
-			nodMesh.mesh = resMesh
-			nodMesh.transform = Transform3D(Basis(vc3Side, Vector3.UP, vc3Dir), Vector3(vc3Mid.x, fltStepTop * 0.5, vc3Mid.z))
-			add_child(nodMesh)
-
-
-## Ground, scattered boxes for the horde to flow around, and the objective
-## beacon. Returns the boxes' XZ footprints for the flow field.
-func _build_level() -> Array[Rect2]:
-	var nodGround := StaticBody3D.new()
-	var resPlane := PlaneMesh.new()
-	resPlane.size = Vector2(800, 800)
-	var objNoise := FastNoiseLite.new()
-	objNoise.frequency = 0.03
-	var resNoiseTexture := NoiseTexture2D.new()
-	resNoiseTexture.noise = objNoise
-	resNoiseTexture.seamless = true
-	resNoiseTexture.width = 256
-	resNoiseTexture.height = 256
-	var resGroundMaterial := StandardMaterial3D.new()
-	resGroundMaterial.albedo_texture = resNoiseTexture
-	resGroundMaterial.albedo_color = Color(0.34, 0.3, 0.25)
-	resGroundMaterial.uv1_scale = Vector3(80, 80, 1)
-	resGroundMaterial.roughness = 1.0
-	resPlane.material = resGroundMaterial
-	var nodGroundMesh := MeshInstance3D.new()
-	nodGroundMesh.mesh = resPlane
-	nodGround.add_child(nodGroundMesh)
-	var nodGroundCollision := CollisionShape3D.new()
-	nodGroundCollision.shape = WorldBoundaryShape3D.new()
-	nodGround.add_child(nodGroundCollision)
-	add_child(nodGround)
-
-	var objReservedArray := _build_terrace()
-	var objRectArray: Array[Rect2] = []
-	var objRng := RandomNumberGenerator.new()
-	objRng.seed = 1337
-	var resBoxMaterial := StandardMaterial3D.new()
-	resBoxMaterial.albedo_color = Color(0.24, 0.23, 0.25)
-	resBoxMaterial.roughness = 0.85
-	var vc2Start := Vector2(PLAYER_START.x, PLAYER_START.z)
-	var vc2Goal := Vector2(OBJECTIVE.x, OBJECTIVE.z)
-	var intTries := 0
-	while objRectArray.size() < 40 and intTries < 2000:
-		intTries += 1
-		var vc3Size := Vector3(objRng.randf_range(2.0, 9.0), objRng.randf_range(1.2, 4.0), objRng.randf_range(2.0, 9.0))
-		var vc2Centre := Vector2(objRng.randf_range(-ARENA_HALF + 6.0, ARENA_HALF - 6.0), objRng.randf_range(-ARENA_HALF + 6.0, ARENA_HALF - 6.0))
-		var objRect := Rect2(vc2Centre - Vector2(vc3Size.x, vc3Size.z) * 0.5, Vector2(vc3Size.x, vc3Size.z))
-		if objRect.grow(6.0).has_point(vc2Start) or objRect.grow(6.0).has_point(vc2Goal):
-			continue
-		var bolClear := true
-		for objOther in objReservedArray:
-			if objOther.grow(3.0).intersects(objRect):
-				bolClear = false
-		for objOther in objRectArray:
-			if objOther.grow(3.0).intersects(objRect):
-				bolClear = false
-				break
-		if not bolClear:
-			continue
-		objRectArray.append(objRect)
-		var nodBody := StaticBody3D.new()
-		nodBody.position = Vector3(vc2Centre.x, vc3Size.y * 0.5, vc2Centre.y)
-		var resMesh := BoxMesh.new()
-		resMesh.size = vc3Size
-		resMesh.material = resBoxMaterial
-		var nodMesh := MeshInstance3D.new()
-		nodMesh.mesh = resMesh
-		nodBody.add_child(nodMesh)
-		var resShape := BoxShape3D.new()
-		resShape.size = vc3Size
-		var nodCollision := CollisionShape3D.new()
-		nodCollision.shape = resShape
-		nodBody.add_child(nodCollision)
-		add_child(nodBody)
-
-	var resBeaconMaterial := StandardMaterial3D.new()
-	resBeaconMaterial.albedo_color = Color(1.0, 0.5, 0.15)
-	resBeaconMaterial.emission_enabled = true
-	resBeaconMaterial.emission = Color(1.0, 0.45, 0.1)
-	resBeaconMaterial.emission_energy_multiplier = 4.0
-	var resCylinder := CylinderMesh.new()
-	resCylinder.top_radius = 0.4
-	resCylinder.bottom_radius = 0.8
-	resCylinder.height = 24.0
-	resCylinder.material = resBeaconMaterial
-	var nodBeacon := MeshInstance3D.new()
-	nodBeacon.mesh = resCylinder
-	nodBeacon.position = OBJECTIVE + Vector3(0, 12, 0)
-	add_child(nodBeacon)
-	var nodGlow := OmniLight3D.new()
-	nodGlow.position = OBJECTIVE + Vector3(0, 3, 0)
-	nodGlow.light_color = Color(1.0, 0.5, 0.2)
-	nodGlow.light_energy = 3.0
-	nodGlow.omni_range = 18.0
-	add_child(nodGlow)
-	return objRectArray
+	push_warning("main.tscn has no Level; building the default test arena.")
+	var nodLevel := TestLevel.build()
+	add_child(nodLevel)
+	move_child(nodLevel, 0)
 
 
 func _build_hud() -> void:

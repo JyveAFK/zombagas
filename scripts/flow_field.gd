@@ -95,7 +95,7 @@ func bake_heights(objSpace: PhysicsDirectSpaceState3D, fltTop := 60.0, intMask :
 			if dicHit.normal.y < fltMinNormalY:
 				intBlockedArray[intCell] = 1
 	intTargetCell = -1  # force a rebuild with the new heights
-	print("FlowField: baked %d cell heights in %d ms" % [intWidth * intHeight, (Time.get_ticks_usec() - intStartUsec) / 1000])
+	print("FlowField: baked %d cell heights in %d ms" % [intWidth * intHeight, roundi((Time.get_ticks_usec() - intStartUsec) / 1000.0)])
 
 
 ## The ground grid as a texture for shaders (blob shadows): one texel per
