@@ -7,13 +7,24 @@ A third-person melee horde game in Godot 4 (Forward+, desktop). You fight throug
 ## Plan
 
 1. **Horde prototype** (done): render and move a few hundred zombies, padded out to look like thousands.
-2. **Player and melee combat** (this step): weapon swings, hit detection, knockback and stagger, zombies that slow or grab you.
-3. **One playable level**: start, objective, zombies spawning along the route, win and lose states.
+2. **Player and melee combat** (done): weapon swings, hit detection, knockback and stagger, zombies that slow or grab you.
+3. **One playable level** (this step): start, objective, zombies spawning along the route, win and lose states.
 4. **Feel pass** (optional): placeholder art and sound, hit-stop, camera shake, gore.
 
 ## Scene setup
 
 `scenes/main.tscn` holds everything to tweak, so edit it in the editor: the WorldEnvironment (sky, fog, ambient light), the Sun, the **Level** (Ground, Terrace, Obstacles, Objective), the Player (an instance of `player/player.tscn`) and the **Horde** node. Select Horde to change its settings in the Inspector, grouped as Links, Crowd (starting count, arena size), Level of detail (3D range and cap, the billboard-to-triangle distance, cross-fade time and width) and Behaviour. Every box collision shape under `Level/Obstacles` blocks the zombies' paths, so add, move or resize boxes there. The terrace stays walkable because it lives outside Obstacles. `main.gd` links these up, and only adds a default (from `scripts/scene_defaults.gd` or `scripts/test_level.gd`) if a node is missing.
+
+## The level: health, healing and the goal
+
+Start at the Player's spot in `main.tscn` and fight your way to the orange beacon (`Level/Objective`). Reach it to win. Zombies that get hold of you hurt you, and at 0 health you're overrun. Either way a screen shows your time and kills, and **R** (or a click) plays again.
+
+- **Health** is on the Player node in the Inspector, under *Health*: max health, damage a second from each zombie grabbing you (*Grab Damage*), how many of them can hurt you at once, and regen. Health regrows after *Regen Delay* seconds with nobody grabbing you, but only up to *Regen Cap* of the max (0.6 by default) so the pickups still matter. *Invulnerable* switches damage off for trying out the level. A zombie grabs you after reaching you for 0.6 s (the horde's `GRAB_DELAY`), so keeping them back with the bat keeps you alive.
+- **Health pickups** are instances of `pickups/health_pickup.tscn` under `Level/Pickups`. Move, copy or delete them in the viewport. Each has its heal amount, pickup radius, whether it waits until you're hurt, and an optional respawn time. Its look is the `Visual` child, so restyle it freely.
+- **The goal** is `Level/Objective` (`scripts/objective.gd`). Move it to move the goal. *Reach Radius* is how close you need to get; the `Zone` ring on the ground shows it.
+- **The HUD** is `ui/game_hud.tscn`, instanced as `GameHud`: the health bar (bottom left, red when low), the objective with distance and time (top right), the red screen edges when hurt, and the win and death screens. Lay it out in the editor; its Inspector has the texts, the low-health share and the bar colours. The old stats overlay is still on F3.
+
+Tests: `tests/level_flow.gd` checks a pickup heals, regen stops at its cap, the horde kills a player who stands still, and (with `-- win`) that reaching the beacon wins. `tests/level_shots.gd` saves screenshots of the HUD.
 
 ## Player and combat
 

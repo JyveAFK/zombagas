@@ -34,6 +34,7 @@ func _process(_fltDelta: float) -> bool:
 		nodPlayer.global_position = START
 		nodPlayer.reset_physics_interpolation()
 		nodPlayer.bolTestInput = true
+		nodPlayer.bolInvulnerable = true  # screenshots of the swings, not of dying
 		_nodMain.nodHorde.fltAggroRadius = 60.0
 		_nodMain.nodHud.visible = false
 	var intT := _intFrame - GATHER

@@ -14,12 +14,18 @@ extends RefCounted
 ##                     raycasting the collision, so any walkable shape works)
 ##   Level/Obstacles   every box collision shape in here blocks the horde's
 ##                     flow field (its footprint seen from above)
-##   Level/Objective   the beacon to reach
+##   Level/Objective   the beacon to reach (scripts/objective.gd)
+##   Level/Pickups     health pickups (pickups/health_pickup.tscn)
 
 const ARENA_HALF := 80.0
 const PLAYER_START := Vector3(0.0, 0.2, ARENA_HALF - 8.0)
 const OBJECTIVE := Vector3(0.0, 0.0, -ARENA_HALF + 8.0)
 const BOX_COUNT := 40
+## Where the default level puts its health pickups, along the route.
+const PICKUP_SPOTS := [
+	Vector3(6, 0, 52), Vector3(-14, 0, 36), Vector3(14, 0, 16), Vector3(-8, 0, 2),
+	Vector3(0, 3, -28), Vector3(24, 3, -30), Vector3(-10, 0, -52),
+]
 
 
 ## The whole level as one node tree. Set the owner of every node to the scene
@@ -37,7 +43,21 @@ static func build() -> Node3D:
 	nodLevel.add_child(nodObstacles)
 	_build_boxes(nodObstacles, objReservedArray)
 	nodLevel.add_child(_build_objective())
+	nodLevel.add_child(build_pickups())
 	return nodLevel
+
+
+## A Pickups node with a health pickup at each of PICKUP_SPOTS.
+static func build_pickups() -> Node3D:
+	var nodPickups := Node3D.new()
+	nodPickups.name = "Pickups"
+	var resPickup := load("res://pickups/health_pickup.tscn") as PackedScene
+	for intSpot in PICKUP_SPOTS.size():
+		var nodPickup := resPickup.instantiate() as Node3D
+		nodPickup.name = "HealthPickup%d" % (intSpot + 1)
+		nodPickup.position = PICKUP_SPOTS[intSpot]
+		nodPickups.add_child(nodPickup)
+	return nodPickups
 
 
 ## Give every node under nodNode (but not nodNode's own owner) the owner
@@ -129,7 +149,7 @@ static func _build_boxes(nodParent: Node3D, objReservedArray: Array[Rect2]) -> v
 
 
 static func _build_objective() -> Node3D:
-	var nodObjective := Node3D.new()
+	var nodObjective := Objective.new()
 	nodObjective.name = "Objective"
 	nodObjective.position = OBJECTIVE
 	var resBeaconMaterial := StandardMaterial3D.new()
@@ -154,6 +174,22 @@ static func _build_objective() -> Node3D:
 	nodGlow.light_energy = 3.0
 	nodGlow.omni_range = 18.0
 	nodObjective.add_child(nodGlow)
+	# a flat ring on the ground showing how close you have to get
+	var resZoneMaterial := StandardMaterial3D.new()
+	resZoneMaterial.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	resZoneMaterial.albedo_color = Color(1.0, 0.55, 0.2)
+	var resTorus := TorusMesh.new()
+	resTorus.outer_radius = nodObjective.fltReachRadius
+	resTorus.inner_radius = nodObjective.fltReachRadius - 0.25
+	resTorus.rings = 48
+	resTorus.ring_segments = 4
+	resTorus.material = resZoneMaterial
+	var nodZone := MeshInstance3D.new()
+	nodZone.name = "Zone"
+	nodZone.mesh = resTorus
+	nodZone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	nodZone.transform = Transform3D(Basis.from_scale(Vector3(1.0, 0.05, 1.0)), Vector3(0.0, 0.03, 0.0))
+	nodObjective.add_child(nodZone)
 	return nodObjective
 
 

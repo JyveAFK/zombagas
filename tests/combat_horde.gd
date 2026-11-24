@@ -42,6 +42,7 @@ func _initialize() -> void:
 	_nodPlayer = (load("res://player/player.tscn") as PackedScene).instantiate() as Player
 	root.add_child(_nodPlayer)
 	_nodPlayer.bolTestInput = true
+	_nodPlayer.bolInvulnerable = true  # this test is about the swings, not surviving
 	_nodHorde = Horde.new()
 	_nodHorde.fltArenaHalf = 80.0
 	_nodHorde.nodPlayer = _nodPlayer

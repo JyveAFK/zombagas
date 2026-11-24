@@ -1,0 +1,37 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/health_pickup.gd" id="1_pickup"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_cross"]
+albedo_color = Color(0.25, 0.95, 0.4, 1)
+emission_enabled = true
+emission = Color(0.2, 1, 0.35, 1)
+emission_energy_multiplier = 2.5
+
+[sub_resource type="BoxMesh" id="BoxMesh_upright"]
+material = SubResource("StandardMaterial3D_cross")
+size = Vector3(0.18, 0.6, 0.18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_bar"]
+material = SubResource("StandardMaterial3D_cross")
+size = Vector3(0.6, 0.18, 0.18)
+
+[node name="HealthPickup" type="Node3D"]
+script = ExtResource("1_pickup")
+
+[node name="Visual" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+
+[node name="Upright" type="MeshInstance3D" parent="Visual"]
+mesh = SubResource("BoxMesh_upright")
+cast_shadow = 0
+
+[node name="Bar" type="MeshInstance3D" parent="Visual"]
+mesh = SubResource("BoxMesh_bar")
+cast_shadow = 0
+
+[node name="Glow" type="OmniLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+light_color = Color(0.3, 1, 0.45, 1)
+light_energy = 1.5
+omni_range = 4.0
