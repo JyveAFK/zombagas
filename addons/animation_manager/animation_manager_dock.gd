@@ -1,15 +1,19 @@
 @tool
 extends EditorDock
-## The Animation Manager panel. Three columns:
-##   Clips    every extracted clip (the clips folder in Project Settings > Animation Manager), with its type,
-##            loop and hit time. Click one to edit all its tags in the
-##            Inspector; type and loop can be changed right in the list.
+## The Animation Manager panel. Four columns:
+##   Clips    every extracted clip (the clips folder in Project Settings >
+##            Animation Manager), with its type, loop and hit time. Click one
+##            to edit all its tags in the Inspector; name, type and loop can
+##            be changed right in the list (renaming renames the file).
+##            Delete removes the selected clips' files.
+##   Preview  plays whatever animation is selected in any list.
 ##   Extract  pick an imported model (FBX, GLB, Blend, scene), see the
 ##            animations inside, tick the ones to keep, name and type them,
 ##            and extract them into clips.
 ##   Assign   pick a scene with a rig, see what it already has, tick clips
 ##            and assign them: they are retargeted to its skeleton and stored
-##            in the scene's "tagged" animation library.
+##            in the scene's "tagged" animation library. Remove takes the
+##            selected ones back off.
 
 const SOURCE_FILTERS: Array[String] = ["*.fbx ; FBX", "*.glb, *.gltf ; glTF", "*.blend ; Blender", "*.tscn, *.scn ; Scene"]
 const SCENE_FILTERS: Array[String] = ["*.tscn, *.scn ; Scene", "*.fbx, *.glb, *.gltf, *.blend ; Imported model"]
@@ -28,6 +32,11 @@ var _nodAssignedTree: Tree
 var _nodAssignTree: Tree
 var _nodAssignStatus: Label
 var _nodFileDialog: EditorFileDialog
+var _nodConfirm: ConfirmationDialog
+var _nodClipStatus: Label
+var _nodPreview: AnimationPreview
+## What the confirm dialog will do when OK is pressed.
+var _cllConfirmed := Callable()
 
 ## The model being looked at (an instance, freed when another is picked).
 var _nodSource: Node
@@ -44,11 +53,17 @@ func _init() -> void:
 	add_child(nodColumns)
 	var nodClips := _build_clips()
 	nodClips.size_flags_horizontal = Control.SIZE_FILL
-	nodClips.custom_minimum_size.x = 380
+	nodClips.custom_minimum_size.x = 420
 	nodColumns.add_child(nodClips)
+	var nodMiddle := HSplitContainer.new()
+	nodMiddle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nodColumns.add_child(nodMiddle)
+	_nodPreview = AnimationPreview.new()
+	_nodPreview.hit_time_set.connect(_on_hit_time_set)
+	nodMiddle.add_child(_nodPreview)
 	var nodRight := HSplitContainer.new()
 	nodRight.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	nodColumns.add_child(nodRight)
+	nodMiddle.add_child(nodRight)
 	nodRight.add_child(_build_extract())
 	nodRight.add_child(_build_assign())
 	_nodFileDialog = EditorFileDialog.new()
@@ -56,6 +71,12 @@ func _init() -> void:
 	_nodFileDialog.access = EditorFileDialog.ACCESS_RESOURCES
 	_nodFileDialog.file_selected.connect(_on_file_chosen)
 	add_child(_nodFileDialog)
+	_nodConfirm = ConfirmationDialog.new()
+	_nodConfirm.confirmed.connect(func() -> void:
+		if _cllConfirmed.is_valid():
+			_cllConfirmed.call()
+		_cllConfirmed = Callable())
+	add_child(_nodConfirm)
 
 
 func _ready() -> void:
@@ -91,7 +112,7 @@ func _tree(strTitleArray: Array, intExpand: int) -> Tree:
 		nodTree.set_column_title(intColumn, strTitleArray[intColumn])
 		nodTree.set_column_expand(intColumn, intColumn == intExpand)
 		if intColumn != intExpand:
-			nodTree.set_column_custom_minimum_width(intColumn, 64)
+			nodTree.set_column_custom_minimum_width(intColumn, 60)
 	return nodTree
 
 
@@ -104,6 +125,7 @@ func _path_row(nodBox: Control, strPlaceholder: String, strFor: String, strUseTe
 	nodRow.add_child(nodEdit)
 	var nodBrowse := Button.new()
 	nodBrowse.text = "Browse..."
+	nodBrowse.tooltip_text = "Pick a file."
 	nodBrowse.pressed.connect(_browse.bind(strFor))
 	nodRow.add_child(nodBrowse)
 	var nodUse := Button.new()
@@ -117,16 +139,16 @@ func _map_row(nodBox: Control, cllMake: Callable) -> EditorResourcePicker:
 	var nodRow := HBoxContainer.new()
 	nodBox.add_child(nodRow)
 	var nodLabel := Label.new()
-	nodLabel.text = "Bone map"
-	nodLabel.tooltip_text = "Optional. Empty = bones matched by name (Mixamo, Synty, Unreal and Godot humanoid names)."
+	nodLabel.text = "Bone map (if bones missing)"
+	nodLabel.tooltip_text = "Clips always use Godot's standard humanoid bones, so no shared map is needed.\nMixamo, Synty, Unreal and Godot bone names are recognised by themselves.\nOnly for a rig with names that aren't: \"Make map\" saves the best guess,\nfix the missing bones in the Inspector, then pick the map here."
 	nodRow.add_child(nodLabel)
 	var nodPicker := EditorResourcePicker.new()
 	nodPicker.base_type = "BoneMap"
 	nodPicker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nodRow.add_child(nodPicker)
 	var nodMake := Button.new()
-	nodMake.text = "Save auto map"
-	nodMake.tooltip_text = "Save the bone matches found by name as a BoneMap you can fix by hand in the Inspector."
+	nodMake.text = "Make map"
+	nodMake.tooltip_text = "Save the bone matches found by name as a BoneMap for this rig, to fix by hand in the Inspector and pick here."
 	nodMake.pressed.connect(cllMake)
 	nodRow.add_child(nodMake)
 	return nodPicker
@@ -154,24 +176,34 @@ func _build_clips() -> Control:
 	nodRefresh.text = "Refresh"
 	nodRefresh.pressed.connect(refresh_clips)
 	nodRow.add_child(nodRefresh)
+	var nodDelete := Button.new()
+	nodDelete.text = "Delete..."
+	nodDelete.tooltip_text = "Delete the selected clips' files (they go to the system trash)."
+	nodDelete.pressed.connect(_ask_delete_clips)
+	nodRow.add_child(nodDelete)
 	_nodClipTree = _tree(["Clip", "Type", "Length", "Loop", "Hit", "Speed"], 0)
-	_nodClipTree.item_selected.connect(_on_clip_selected)
+	_nodClipTree.select_mode = Tree.SELECT_MULTI
+	_nodClipTree.multi_selected.connect(_on_clip_selected)
 	_nodClipTree.item_edited.connect(_on_clip_edited)
 	nodBox.add_child(_nodClipTree)
-	var nodHint := _info_label(nodBox)
-	nodHint.text = "Click a clip to edit its tags in the Inspector (hit time, root motion, speed). Assign it again to update a rig."
+	_nodClipStatus = _info_label(nodBox)
+	_nodClipStatus.text = "Click a clip to preview it and edit its tags in the Inspector. Double-click a name to rename it (the file too). For attacks, pause the preview where the hit lands and press Set hit here. Assign again to update a rig."
 	return nodBox
 
 
 func _build_extract() -> Control:
 	var nodBox := _column("Extract from a model")
-	_nodSourcePath = _path_row(nodBox, "res://animations/source/walk.fbx", "source", "Use selected", _use_selected_source)
+	_nodSourcePath = _path_row(nodBox, "res://animations/source/walk.fbx", "source", "Selected", _use_selected_source)
 	_nodSourcePath.text_submitted.connect(func(strPath: String) -> void: load_source(strPath))
 	_nodSourceMap = _map_row(nodBox, _save_source_map)
 	_nodSourceMap.resource_changed.connect(func(_resMap: Resource) -> void: load_source(_nodSourcePath.text))
 	_nodSourceInfo = _info_label(nodBox)
 	_nodSourceInfo.text = "Pick an FBX (Mixamo \"without skin\" is fine) to see the animations inside."
 	_nodSourceTree = _tree(["Keep", "Animation", "Clip name", "Type", "Length", "Bones"], 1)
+	_nodSourceTree.item_selected.connect(func() -> void:
+		var objItem := _nodSourceTree.get_selected()
+		if objItem:
+			_nodPreview.show_animation(_nodSourcePath.text, (objItem.get_metadata(1) as Dictionary).name))
 	nodBox.add_child(_nodSourceTree)
 	var nodRow := HBoxContainer.new()
 	nodBox.add_child(nodRow)
@@ -186,7 +218,7 @@ func _build_extract() -> Control:
 
 func _build_assign() -> Control:
 	var nodBox := _column("Assign to a rig")
-	_nodTargetPath = _path_row(nodBox, "res://player/player.tscn", "target", "Use open scene", _use_open_scene)
+	_nodTargetPath = _path_row(nodBox, "res://player/player.tscn", "target", "Open scene", _use_open_scene)
 	_nodTargetPath.text_submitted.connect(func(strPath: String) -> void: load_target(strPath))
 	_nodTargetMap = _map_row(nodBox, _save_target_map)
 	_nodTargetMap.resource_changed.connect(func(_resMap: Resource) -> void: load_target(_nodTargetPath.text))
@@ -197,6 +229,10 @@ func _build_assign() -> Control:
 	nodBox.add_child(nodSplit)
 	_nodAssignedTree = _tree(["On this rig", "Type", "Length"], 0)
 	_nodAssignedTree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_nodAssignedTree.select_mode = Tree.SELECT_MULTI
+	_nodAssignedTree.multi_selected.connect(func(objItem: TreeItem, _intColumn: int, bolSelected: bool) -> void:
+		if bolSelected:
+			_nodPreview.show_animation(_nodTargetPath.text.strip_edges(), objItem.get_text(0)))
 	nodSplit.add_child(_nodAssignedTree)
 	_nodAssignTree = _tree(["Add", "Clip", "Type"], 1)
 	_nodAssignTree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -207,6 +243,11 @@ func _build_assign() -> Control:
 	nodAssign.text = "Assign ticked"
 	nodAssign.pressed.connect(_assign_ticked)
 	nodRow.add_child(nodAssign)
+	var nodRemove := Button.new()
+	nodRemove.text = "Remove selected..."
+	nodRemove.tooltip_text = "Take the animations selected under \"On this rig\" off it (from its tagged library)."
+	nodRemove.pressed.connect(_ask_remove_assigned)
+	nodRow.add_child(nodRemove)
 	_nodAssignStatus = _info_label(nodRow)
 	_nodAssignStatus.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return nodBox
@@ -226,6 +267,7 @@ func refresh_clips() -> void:
 			continue
 		var objItem := _nodClipTree.create_item(objRoot)
 		objItem.set_text(0, resClip.strClipName)
+		objItem.set_editable(0, true)
 		objItem.set_tooltip_text(0, "%s\nfrom %s (%s)" % [resClip.resource_path, resClip.strSourcePath, resClip.strSourceAnimation])
 		objItem.set_metadata(0, resClip)
 		objItem.set_cell_mode(1, TreeItem.CELL_MODE_RANGE)
@@ -241,10 +283,67 @@ func refresh_clips() -> void:
 	_refresh_assign_list(resClipArray)
 
 
-func _on_clip_selected() -> void:
-	var objItem := _nodClipTree.get_selected()
-	if objItem and objItem.get_metadata(0) is HumanoidClip:
-		EditorInterface.edit_resource(objItem.get_metadata(0))
+func _on_clip_selected(objItem: TreeItem, _intColumn: int, bolSelected: bool) -> void:
+	if not bolSelected or not objItem.get_metadata(0) is HumanoidClip:
+		return
+	var resClip := objItem.get_metadata(0) as HumanoidClip
+	EditorInterface.edit_resource(resClip)
+	_nodPreview.show_clip(resClip)
+
+
+func _on_hit_time_set(resClip: HumanoidClip, fltTime: float) -> void:
+	resClip.fltHitTime = snappedf(fltTime, 0.001)
+	ResourceSaver.save(resClip)
+	EditorInterface.edit_resource(resClip)
+	_nodClipStatus.text = "%s hits at %.2f s. Assign it again to update rigs that have it." % [resClip.strClipName, resClip.fltHitTime]
+	refresh_clips()
+
+
+func _selected_clips() -> Array[HumanoidClip]:
+	var resOutArray: Array[HumanoidClip] = []
+	var objItem := _nodClipTree.get_next_selected(null)
+	while objItem:
+		if objItem.get_metadata(0) is HumanoidClip:
+			resOutArray.append(objItem.get_metadata(0))
+		objItem = _nodClipTree.get_next_selected(objItem)
+	return resOutArray
+
+
+func _ask_delete_clips() -> void:
+	var resClipArray := _selected_clips()
+	if resClipArray.is_empty():
+		_nodClipStatus.text = "Select the clips to delete first (Ctrl or Shift for several)."
+		return
+	var strNameArray := PackedStringArray()
+	for resClip in resClipArray:
+		strNameArray.append(resClip.strClipName)
+	_confirm("Delete %d clip%s from the library?\n\n%s\n\nTheir files go to the system trash. Rigs they were assigned to keep their copies; remove those under \"On this rig\"." % [
+			resClipArray.size(), "" if resClipArray.size() == 1 else "s", "\n".join(strNameArray)],
+			_delete_clips.bind(resClipArray))
+
+
+func _delete_clips(resClipArray: Array[HumanoidClip]) -> void:
+	var strDoneArray := PackedStringArray()
+	var strProblemArray := PackedStringArray()
+	for resClip in resClipArray:
+		var strName := resClip.strClipName
+		var strError := ClipExtractor.delete_clip(resClip)
+		if strError == "":
+			strDoneArray.append(strName)
+		else:
+			strProblemArray.append(strError)
+	_nodClipStatus.text = ("Deleted " + ", ".join(strDoneArray) + "." if not strDoneArray.is_empty() else "") \
+			+ (" " + "; ".join(strProblemArray) if not strProblemArray.is_empty() else "")
+	_nodPreview.clear()
+	EditorInterface.inspect_object(null)
+	EditorInterface.get_resource_filesystem().scan()
+	refresh_clips()
+
+
+func _confirm(strText: String, cllAction: Callable) -> void:
+	_cllConfirmed = cllAction
+	_nodConfirm.dialog_text = strText
+	_nodConfirm.popup_centered()
 
 
 func _on_clip_edited() -> void:
@@ -253,6 +352,16 @@ func _on_clip_edited() -> void:
 	if resClip == null:
 		return
 	match _nodClipTree.get_edited_column():
+		0:
+			var strOld := resClip.strClipName
+			var strError := ClipExtractor.rename_clip(resClip, objItem.get_text(0))
+			if strError != "":
+				_nodClipStatus.text = "Couldn't rename %s: %s." % [strOld, strError]
+			elif strOld != resClip.strClipName:
+				_nodClipStatus.text = "Renamed %s to %s (and its file). Rigs keep the old name until you assign it again." % [strOld, resClip.strClipName]
+			EditorInterface.get_resource_filesystem().scan()
+			refresh_clips.call_deferred()
+			return
 		1:
 			resClip.strType = AnimationManagerSettings.types()[int(objItem.get_range(1))]
 			if resClip.strType == "attack" and resClip.fltHitTime < 0.0:
@@ -283,10 +392,10 @@ func load_source(strPath: String) -> void:
 		return
 	var objRig := HumanoidRig.new(nodSkeleton, _nodSourceMap.edited_resource as BoneMap, HumanoidRig.metres_per_unit(nodSkeleton, _nodSource))
 	var strMissingArray := objRig.missing_core()
-	_nodSourceInfo.text = "%d animations. Skeleton %s: %d of %d bones matched as humanoid%s%s." % [
+	_nodSourceInfo.text = "%d animations. Skeleton %s: %d of %d bones matched as humanoid%s. %s" % [
 			dicAnimArray.size(), nodSkeleton.name, objRig.dicProfileToBone.size(), nodSkeleton.get_bone_count(),
 			", scale x%s fixed" % snappedf(objRig.fltMetresPerUnit, 0.001) if not is_equal_approx(objRig.fltMetresPerUnit, 1.0) else "",
-			"; missing " + ", ".join(strMissingArray) if not strMissingArray.is_empty() else ""]
+			_bones_advice(strMissingArray)]
 	var objRoot := _nodSourceTree.create_item()
 	for dicAnim in dicAnimArray:
 		var objItem := _nodSourceTree.create_item(objRoot)
@@ -370,9 +479,9 @@ func load_target(strPath: String) -> void:
 		var objRig := HumanoidRig.new(nodSkeleton, _nodTargetMap.edited_resource as BoneMap)
 		var nodPlayer := ClipBaker.find_player(nodRoot)
 		var strMissingArray := objRig.missing_core()
-		_nodTargetInfo.text = "Skeleton %s: %d of %d bones matched%s. %s" % [
+		_nodTargetInfo.text = "Skeleton %s: %d of %d bones matched. %s %s" % [
 				nodRoot.get_path_to(nodSkeleton), objRig.dicProfileToBone.size(), nodSkeleton.get_bone_count(),
-				"; missing " + ", ".join(strMissingArray) if not strMissingArray.is_empty() else "",
+				_bones_advice(strMissingArray),
 				"Clips go in its AnimationPlayer \"%s\"." % nodPlayer.name if nodPlayer
 				else "It has no AnimationPlayer of its own: one called \"%s\" will be added." % ClipBaker.PLAYER_NAME]
 		var objRoot := _nodAssignedTree.create_item()
@@ -383,6 +492,49 @@ func load_target(strPath: String) -> void:
 			objItem.set_text(2, "%.2f s" % dicAnim.length)
 	if nodRoot != EditorInterface.get_edited_scene_root():
 		nodRoot.free()
+
+
+func _ask_remove_assigned() -> void:
+	var strNameArray := PackedStringArray()
+	var objItem := _nodAssignedTree.get_next_selected(null)
+	while objItem:
+		strNameArray.append(objItem.get_text(0))
+		objItem = _nodAssignedTree.get_next_selected(objItem)
+	if strNameArray.is_empty():
+		_nodAssignStatus.text = "Select animations under \"On this rig\" first (Ctrl or Shift for several)."
+		return
+	var strPath := _nodTargetPath.text.strip_edges()
+	_confirm("Remove %d animation%s from %s?\n\n%s\n\nThe clips stay in the library, so you can assign them again." % [
+			strNameArray.size(), "" if strNameArray.size() == 1 else "s", strPath.get_file(), "\n".join(strNameArray)],
+			_remove_assigned.bind(strPath, strNameArray))
+
+
+func _remove_assigned(strPath: String, strNameArray: PackedStringArray) -> void:
+	var nodRoot := _target_root(strPath)
+	if nodRoot == null:
+		return
+	var bolLive := nodRoot == EditorInterface.get_edited_scene_root()
+	var strSkippedArray := PackedStringArray()
+	var strRemovedArray := ClipBaker.remove_assigned(nodRoot, Array(strNameArray), strSkippedArray)
+	var nodPlayer := ClipBaker.find_player(nodRoot)
+	var bolEmbedded := nodPlayer != null and nodPlayer.has_animation_library(ClipBaker.LIBRARY_NAME) \
+			and (nodPlayer.get_animation_library(ClipBaker.LIBRARY_NAME).resource_path == "" \
+			or nodPlayer.get_animation_library(ClipBaker.LIBRARY_NAME).resource_path.contains("::"))
+	if not strRemovedArray.is_empty() and bolEmbedded:
+		# the library lives inside the scene file, so the scene needs saving
+		if bolLive:
+			EditorInterface.mark_scene_as_unsaved()
+		else:
+			var resPacked := PackedScene.new()
+			resPacked.pack(nodRoot)
+			ResourceSaver.save(resPacked, strPath)
+	if not bolLive:
+		nodRoot.free()
+	_nodAssignStatus.text = ("Removed " + ", ".join(strRemovedArray) + "." if not strRemovedArray.is_empty() else "") \
+			+ (" Left alone (not in the tagged library): " + ", ".join(strSkippedArray) if not strSkippedArray.is_empty() else "")
+	_nodPreview.clear()
+	EditorInterface.get_resource_filesystem().scan()
+	load_target(strPath)
 
 
 func _refresh_assign_list(resClipArray: Array[HumanoidClip]) -> void:
@@ -470,6 +622,12 @@ func _save_target_map() -> void:
 		_nodTargetMap.edited_resource = _save_map(HumanoidRig.new(nodSkeleton), strPath)
 	if nodRoot != EditorInterface.get_edited_scene_root():
 		nodRoot.free()
+
+
+func _bones_advice(strMissingArray: PackedStringArray) -> String:
+	if strMissingArray.is_empty():
+		return "All main bones recognised, no bone map needed."
+	return "Not recognised: %s. Use \"Make map\", set those bones in the Inspector, then pick the map." % ", ".join(strMissingArray)
 
 
 func _save_map(objRig: HumanoidRig, strFor: String) -> BoneMap:

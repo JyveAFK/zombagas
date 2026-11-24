@@ -24,7 +24,7 @@ static func clips_dir() -> String:
 	return String(ProjectSettings.get_setting(KEY_CLIPS_DIR, DEFAULT_CLIPS_DIR))
 
 
-## Where "Save auto map" puts bone maps.
+## Where "Make map" puts bone maps.
 static func bone_maps_dir() -> String:
 	return String(ProjectSettings.get_setting(KEY_BONE_MAPS_DIR, DEFAULT_BONE_MAPS_DIR))
 
