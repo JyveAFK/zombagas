@@ -9,7 +9,9 @@ extends CharacterBody3D
 ##     Visual (turns to face where you move, or where you aim while fighting)
 ##       Model (player/player_model.tscn, made by tools/player_importer.gd)
 ##         Skeleton ... Body
-##         Bat (placed in the right hand every tick)
+##           RightHand (BoneAttachment3D on the right hand bone)
+##             WeaponSocket (move/turn it to set the grip)
+##               Bat (player/weapons/bat.tscn, or any weapon scene)
 ##     CameraYaw / CameraPitch / SpringArm3D / Camera3D
 ##
 ## Combat (left mouse button):
@@ -32,6 +34,13 @@ extends CharacterBody3D
 ## (taking turns through them) and the charged swing (the longest one by
 ## default, wound up while the button is held). See PlayerClips. The barge
 ## stays a code pose.
+##
+## The weapon: whatever scene sits under WeaponSocket rides the right hand
+## bone (a BoneAttachment3D), so it goes wherever the clips put the hand.
+## A weapon scene has its grip at its origin and its length along +Y. Move
+## and turn WeaponSocket in the editor to change how it's held. When a code
+## pose holds the right arm (no clips, the barge, or between clip swings),
+## the wrist is turned so the weapon points where that pose wants it.
 
 const WALK_SPEED := 5.0
 const SPRINT_SPEED := 8.0
@@ -97,6 +106,9 @@ const BARGE_MAX_TARGETS := 6
 ## How far into each action the player still faces the camera after it.
 const COMBAT_FACING_TIME := 1.2
 
+## The weapon the player gets when the scene has no WeaponSocket.
+const BAT_SCENE := "res://player/weapons/bat.tscn"
+
 @export_group("Animation clips")
 ## The AnimationPlayer holding the clips assigned with the Animation
 ## Manager. With none (or no tagged clips in it) the code poses are used.
@@ -122,17 +134,23 @@ const COMBAT_FACING_TIME := 1.2
 ## Most a walk or run clip is sped up to keep up with the player before
 ## the feet start to slide.
 @export_range(1.0, 3.0, 0.05) var fltClipRateMax := 1.6
-## Which way the bat points from the right hand while an attack clip plays,
-## as a direction in the rig's rest pose (Z = the way the model faces).
-@export var vc3ClipBatAxis := Vector3(0.0, 0.0, 1.0)
-## How much the idle clip moves the right (bat) arm when standing still:
-## 1 = the idle plays as authored with the bat in the hand, 0 = the code
-## carry pose (bat held in front of the chest).
-@export_range(0.0, 1.0, 0.05) var fltIdleClipRightArm := 1.0
-## Which way the bat points from the right hand during the idle clip, as a
-## direction in the rig's rest pose (like vc3ClipBatAxis, kept separate so
-## the idle grip can be tuned without changing the attack).
-@export var vc3IdleBatAxis := Vector3(0.0, 0.0, 1.0)
+
+@export_group("Weapon")
+## The node the weapon hangs from (player.tscn: Visual/Model/Skeleton/
+## RightHand/WeaponSocket). Drop a weapon scene on it as a child.
+@export var nodWeaponSocket: Node3D
+## Right arm while walking and running: true holds it in the hold clip's
+## pose (the idle, or strHoldClip) so the weapon stays out in front, false
+## lets it swing with the walk/run clips (Mixamo walks are unarmed, so the
+## weapon can end up in the body).
+@export var bolHoldRightArm := true
+## How firmly the arm is held while moving: 1 = still as in the hold clip,
+## lower lets some of the walk/run swing through.
+@export_range(0.0, 1.0, 0.05) var fltHoldRightArm := 1.0
+## Clip whose right arm pose is the hold (empty = the idle clip). A
+## weapon-holding idle (e.g. a Mixamo sword idle) tagged as anything works.
+@export var strHoldClip := ""
+
 @export_group("")
 
 ## 0 = free, 1 = fully hemmed in. Written every frame by the horde.
@@ -154,12 +172,10 @@ var intHitsLanded := 0
 @onready var _nodArm: SpringArm3D = $CameraYaw/CameraPitch/SpringArm3D
 
 var nodSkeleton: Skeleton3D
-var nodBat: Node3D
 var objPose: PlayerPose
 ## Tagged clips layered over the code poses (null when there are none).
 var objClips: PlayerClips
 var _intHand := -1
-var _intForearm := -1
 
 var _intAction := ACT_NONE
 var _fltActionTime := 0.0
@@ -192,7 +208,6 @@ var _fltHeavyFree := HEAVY_FREE_TIME
 var _fltHeavyEnd := HEAVY_END
 ## Which attack clip the next quick swing plays (they take turns).
 var _intAttackTurn := 0
-var _trnHandRest := Basis.IDENTITY
 ## When true, attack input comes from bolTestAttackHeld instead of the mouse.
 var bolTestInput := false
 var bolTestAttackHeld := false
@@ -208,11 +223,12 @@ func _ready() -> void:
 	nodSkeleton = nodFoundArray[0] as Skeleton3D
 	objPose = PlayerPose.new(nodSkeleton)
 	_intHand = objPose.bone("hand_r")
-	_intForearm = objPose.bone("lowerarm_r")
-	nodBat = nodModel.get_node_or_null("Bat") as Node3D
-	if nodBat == null:
-		nodBat = make_bat()
-		nodModel.add_child(nodBat)
+	if nodWeaponSocket == null:
+		nodWeaponSocket = nodSkeleton.find_child("WeaponSocket", true, false) as Node3D
+	if nodWeaponSocket == null and _intHand != -1:
+		# fallback for a scene without one: hand attachment, socket and bat
+		nodWeaponSocket = make_weapon_socket(nodSkeleton, _intHand)
+		nodWeaponSocket.add_child(load(BAT_SCENE).instantiate())
 	_fltAimYaw = _nodYaw.rotation.y
 	_setup_clips()
 	_update_pose(0.0)
@@ -226,45 +242,58 @@ func _setup_clips() -> void:
 	var objFound := PlayerClips.new(nodClipPlayer, nodSkeleton, {
 		"idle": strIdleClip, "walk": strWalkClip, "run": strRunClip, "attack": strAttackClip if bolUseAttackClip else "-",
 		"heavy": strHeavyClip if bolUseHeavyClip else "-",
+		"hold": strHoldClip if bolHoldRightArm else "-",
 	})
 	if not objFound.has_any():
 		return
 	objClips = objFound
 	objClips.fltRateMax = fltClipRateMax
-	if _intHand != -1:
-		_trnHandRest = nodSkeleton.get_bone_global_rest(_intHand).basis.orthonormalized()
 	print("Player clips: ", objClips.summary())
 
 
-## A placeholder baseball bat: a tapered wooden cylinder whose +Y runs from
-## the grip (origin) to the tip.
-static func make_bat() -> Node3D:
-	var nodBatRoot := Node3D.new()
-	nodBatRoot.name = "Bat"
-	var resMesh := CylinderMesh.new()
-	resMesh.top_radius = 0.037
-	resMesh.bottom_radius = 0.016
-	resMesh.height = 0.86
-	resMesh.radial_segments = 10
-	resMesh.rings = 1
-	var resMaterial := StandardMaterial3D.new()
-	resMaterial.albedo_color = Color(0.52, 0.36, 0.22)
-	resMaterial.roughness = 0.7
-	resMesh.material = resMaterial
-	var nodMesh := MeshInstance3D.new()
-	nodMesh.name = "BatMesh"
-	nodMesh.mesh = resMesh
-	nodMesh.position.y = 0.86 * 0.5 - 0.1  # a hand's width of handle below the grip
-	nodBatRoot.add_child(nodMesh)
-	return nodBatRoot
+## A BoneAttachment3D named RightHand on bone intHand with a WeaponSocket
+## under it, held like the default in player.tscn. Returns the socket.
+static func make_weapon_socket(nodSkeletonIn: Skeleton3D, intHand: int) -> Node3D:
+	var nodAttach := BoneAttachment3D.new()
+	nodAttach.name = "RightHand"
+	nodSkeletonIn.add_child(nodAttach)
+	nodAttach.bone_name = nodSkeletonIn.get_bone_name(intHand)
+	var nodSocket := Node3D.new()
+	nodSocket.name = "WeaponSocket"
+	nodSocket.transform = default_socket_transform(nodSkeletonIn, intHand)
+	nodAttach.add_child(nodSocket)
+	return nodSocket
 
 
-## The bat's transform in the model's space: grip at vc3Grip, pointing along vc3Dir.
-static func bat_transform(vc3Grip: Vector3, vc3Dir: Vector3) -> Transform3D:
-	var vc3Y := vc3Dir.normalized()
-	var vc3Side := Vector3.UP if absf(vc3Y.y) < 0.9 else Vector3.BACK
-	var vc3X := vc3Side.cross(vc3Y).normalized()
-	return Transform3D(Basis(vc3X, vc3Y, vc3X.cross(vc3Y)), vc3Grip)
+## A grip for the hand bone: a little past the wrist, the weapon (+Y)
+## pointing the way the model faces when the skeleton is at rest, which is
+## out in front like a sword when the arm hangs as in an idle. (Mixamo hand
+## bones run +Y from wrist to fingers.)
+static func default_socket_transform(nodSkeletonIn: Skeleton3D, intHand: int) -> Transform3D:
+	var trnHandRest := nodSkeletonIn.get_bone_global_rest(intHand).basis.orthonormalized()
+	var vc3Forward := (trnHandRest.inverse() * Vector3.BACK).normalized()
+	var vc3Side := Vector3.BACK if absf(vc3Forward.z) < 0.9 else Vector3.RIGHT
+	var vc3X := vc3Forward.cross(vc3Side).normalized()
+	var trnSocket := Basis(vc3X, vc3Forward, vc3X.cross(vc3Forward))
+	return Transform3D(trnSocket, Vector3(0.0, 0.07, 0.0))
+
+
+## Turn the hand bone so the weapon on nodSocket points along vc3Dir
+## (skeleton space), fltWeight of the way. For code poses, which say where
+## the weapon points rather than how the wrist turns.
+static func aim_weapon(nodSkeletonIn: Skeleton3D, intHand: int, nodSocket: Node3D, vc3Dir: Vector3, fltWeight: float) -> void:
+	if fltWeight <= 0.001 or intHand == -1 or nodSocket == null or vc3Dir.is_zero_approx():
+		return
+	var trnHand := nodSkeletonIn.get_bone_global_pose(intHand).basis.orthonormalized()
+	var vc3Now := (trnHand * nodSocket.transform.basis.orthonormalized() * Vector3.UP).normalized()
+	var vc3Want := vc3Dir.normalized()
+	if vc3Now.dot(vc3Want) > 0.99999:
+		return
+	var objTurn := Quaternion.IDENTITY.slerp(Quaternion(vc3Now, vc3Want), clampf(fltWeight, 0.0, 1.0))
+	var trnWant := Basis(objTurn) * trnHand
+	var intParent := nodSkeletonIn.get_bone_parent(intHand)
+	var trnParent := nodSkeletonIn.get_bone_global_pose(intParent).basis.orthonormalized() if intParent != -1 else Basis.IDENTITY
+	nodSkeletonIn.set_bone_pose_rotation(intHand, (trnParent.inverse() * trnWant).orthonormalized().get_rotation_quaternion())
 
 
 func _unhandled_input(objEvent: InputEvent) -> void:
@@ -511,27 +540,17 @@ func _update_pose(fltDelta: float) -> void:
 	_dicUpper = _sample_upper()
 	_fltArmSwing = move_toward(_fltArmSwing, 1.0 if _intAction == ACT_NONE else 0.0, fltDelta * 5.0)
 	objPose.apply(_dicUpper, _fltRunPhase, _fltRun, _fltArmSwing)
-	var vc3BatDir := objPose.vc3BatDir
+	var fltCodeArm := 1.0  # how much the code pose holds the right arm
 	if objClips:
 		var bolFighting := _intAction != ACT_NONE or _fltSinceAction < 0.3
 		_fltFightLayer = move_toward(_fltFightLayer, 1.0 if bolFighting else 0.0, fltDelta * 6.0)
 		objClips.advance(fltDelta, _fltGroundSpeed)
-		objClips.apply(1.0, 1.0 - _fltFightLayer, _fltArmSwing, (1.0 - _fltFightLayer) * fltIdleClipRightArm, _dicUpper.crouch)
-		# the bat follows the hand wherever a clip moves the right arm
-		var fltAttack := objClips.attack_weight()
-		var fltIdleArm := objClips.arm_r_weight()
-		if (fltAttack > 0.0 or fltIdleArm > 0.0) and _intHand != -1:
-			# the hand's turn from rest, applied to the grip axis
-			var trnTurn := nodSkeleton.get_bone_global_pose(_intHand).basis.orthonormalized() * _trnHandRest.inverse()
-			if fltIdleArm > 0.0:
-				vc3BatDir = vc3BatDir.slerp((trnTurn * vc3IdleBatAxis).normalized(), fltIdleArm)
-			if fltAttack > 0.0:
-				vc3BatDir = vc3BatDir.slerp((trnTurn * vc3ClipBatAxis).normalized(), fltAttack)
-	# bat in the right hand: the grip is a little past the wrist
-	var vc3Wrist := nodSkeleton.get_bone_global_pose(_intHand).origin
-	var vc3Forearm := nodSkeleton.get_bone_global_pose(_intForearm).origin if _intForearm != -1 else vc3Wrist
-	var vc3Grip := vc3Wrist + (vc3Wrist - vc3Forearm).normalized() * 0.07
-	nodBat.transform = nodSkeleton.transform * bat_transform(vc3Grip, vc3BatDir)
+		objClips.fltHold = fltHoldRightArm
+		objClips.apply(1.0, 1.0 - _fltFightLayer, _fltArmSwing, 1.0 - _fltFightLayer, _dicUpper.crouch)
+		fltCodeArm = 1.0 - objClips.arm_r_weight()
+	# where the clips hold the arm the weapon just rides the hand; a code
+	# pose says where the weapon points, so turn the wrist to match
+	aim_weapon(nodSkeleton, _intHand, nodWeaponSocket, objPose.vc3BatDir, fltCodeArm)
 
 
 func _sample_upper() -> Dictionary:

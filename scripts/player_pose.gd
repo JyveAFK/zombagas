@@ -32,12 +32,12 @@ const UPPER_KEYS: Array[StringName] = [
 	&"bat_yaw", &"bat_pitch", &"crouch", &"stance",
 ]
 
-## Ready stance, bat resting up on the right shoulder.
+## Ready stance, bat held out in front like a sword, tip up.
 const CARRY := {
 	"twist": -0.15, "bend": 0.08, "lean": 0.0,
-	"arm_r_yaw": 1.0, "arm_r_drop": 1.05, "elbow_r": 2.0,
+	"arm_r_yaw": 0.95, "arm_r_drop": 1.15, "elbow_r": 1.2,
 	"arm_l_yaw": 0.55, "arm_l_drop": 1.3, "elbow_l": 0.35,
-	"bat_yaw": -0.45, "bat_pitch": 2.05, "crouch": 0.0, "stance": 0.15,
+	"bat_yaw": 0.1, "bat_pitch": 0.65, "crouch": 0.0, "stance": 0.15,
 }
 ## Light swing, forehand (right to left) and its mirror, the backhand.
 const LIGHT_WINDUP := {

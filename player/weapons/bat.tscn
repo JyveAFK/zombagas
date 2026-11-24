@@ -1,0 +1,19 @@
+[gd_scene format=3]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_qjkh3"]
+albedo_color = Color(0.52, 0.36, 0.22, 1)
+roughness = 0.7
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_g6k8r"]
+material = SubResource("StandardMaterial3D_qjkh3")
+top_radius = 0.037
+bottom_radius = 0.016
+height = 0.86
+radial_segments = 10
+rings = 1
+
+[node name="Bat" type="Node3D"]
+
+[node name="BatMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.33, 0)
+mesh = SubResource("CylinderMesh_g6k8r")
