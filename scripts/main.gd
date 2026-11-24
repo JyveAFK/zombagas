@@ -76,7 +76,7 @@ func _process(fltDelta: float) -> void:
 	var bolVsync := DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED
 	nodHud.text = "\n".join([
 		"FPS %d  (%.1f ms)   vsync %s" % [Engine.get_frames_per_second(), 1000.0 / maxf(_fltFpsSmooth, 1.0), "on" if bolVsync else "off"],
-		"Zombies: %d simulated + %d far filler   (%d chasing you)" % [nodHorde.intCount, Horde.FILLER_COUNT, dicStats.chasing],
+		"Zombies: %d   (%d chasing you)" % [nodHorde.intCount, dicStats.chasing],
 		"  3D near: %d / cap %d    flipbook mid: %d    posed triangles far: %d" % [dicStats.near, nodHorde.intNearCap, dicStats.mid, dicStats.far],
 		"Fight: %d swings, %d hits, %d kills   knocked/down now: %d   grabbing you: %d%s" % [
 			nodPlayer.intSwings, nodPlayer.intHitsLanded, dicStats.kills, dicStats.knocked, dicStats.grabbing,
@@ -88,7 +88,7 @@ func _process(fltDelta: float) -> void:
 		"Left mouse: tap to swing (keep tapping for back-and-forth), hold to charge a heavy swing,",
 		"   tap again just after a strong charged swing to shoulder barge",
 		"= / -  add or remove 100 zombies    [ / ]  3D cap -/+ 8",
-		"F2 tier colours (red 3D, yellow sprites, blue far, purple filler)   V vsync   F3 hide this",
+		"F2 tier colours (red 3D, yellow sprites, blue far)   V vsync   F3 hide this",
 	])
 
 

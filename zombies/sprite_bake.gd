@@ -7,6 +7,12 @@ extends Resource
 
 @export var resLayerArray: Array[Image] = []
 @export var resNormalLayerArray: Array[Image] = []
+## Pixel size of one sprite cell.
+@export var intCellWidth := 64
+@export var intCellHeight := 96
+## Metres one cell covers in game (the billboard and far triangle size).
+@export var fltSpriteWidth := 2.0 * 64.0 / 96.0
+@export var fltSpriteHeight := 2.0
 
 
 func albedo_texture() -> Texture2DArray:
