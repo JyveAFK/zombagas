@@ -12,7 +12,7 @@ To install it, copy this folder to `addons/animation_manager/` in a project, the
 
 - **Bake options** (folded under the Assign column): *Optimize* (drop keys the motion doesn't need, with max velocity, angle and precision errors), *Remove unchanged tracks* (bone tracks that never leave the rest pose) and *Compress* (with page size in KB). They work like Godot's own animation import options and apply the next time clips are assigned. Defaults: optimize and remove unchanged tracks on, compression off.
 
-The columns run in working order: Extract, Preview, Clips, Assign.
+The columns run in working order: Extract, Preview, Clips, Assign. Each has a ◀ button before its title that folds it to a thin strip at the side, giving the others its room; click the strip to open it again. Folded columns are remembered per project.
 
 Bones are matched to `SkeletonProfileHumanoid` by name (Mixamo, Synty/Unreal and Godot humanoid names), or by a `BoneMap` you pick. *Make map* writes one to edit (only needed when the panel says bones are not recognised; clips share Godot's standard humanoid bones, so there is no default map to make). Retargeting lines bones up with the source's rest directions, so T-pose and A-pose rigs share clips.
 

@@ -9,7 +9,10 @@ extends RefCounted
 ##     fighting, and the left arm when it isn't busy; the right arm follows
 ##     only the idle clip (the bat goes with the hand), and keeps the code
 ##     carry pose for walk, run and fighting
-##   - a tagged attack clip, when one is playing, drives the whole upper body
+##   - a tagged attack clip, when one is playing, drives the whole upper body.
+##     Every tagged attack (with a hit time) is used: quick swings take turns
+##     through them, and the charged swing winds one up while the button is
+##     held (the clip pauses just before its hit) and lets it go on release.
 ## Any clip type the player doesn't have falls back to the code pose, so with
 ## no clips at all nothing changes.
 
@@ -36,7 +39,10 @@ var nodSkeleton: Skeleton3D
 var objIdle: Clip
 var objWalk: Clip
 var objRun: Clip
-var objAttack: Clip
+## Attack clips the quick swing takes turns through, in name order.
+var objAttackArray: Array[Clip] = []
+## The attack clip the charged swing uses (null = the code pose).
+var objHeavy: Clip
 ## Fastest a walk or run clip is sped up to keep up with the player.
 var fltRateMax := 1.6
 var _intGroupArray := PackedInt32Array()
@@ -46,13 +52,17 @@ var _fltStepPhase := 0.0  # 0..1 through the walk/run cycle
 var _fltWalkWeight := 0.0
 var _fltRunWeight := 0.0
 var _fltIdleWeight := 0.0
+var _objAttack: Clip  # the attack clip playing, null when none
 var _fltAttackTime := -1.0
 var _fltAttackRate := 1.0
+var _fltAttackAge := 0.0  # real seconds since it started, for the ease in
 var _fltArmRWeight := 0.0  # how much the idle clip moved the right arm last apply()
 
 
 ## nodPlayer's clips by type, with any names given taking priority
-## ("" = the first clip tagged with that type).
+## ("" = the first clip tagged with that type; for "attack", every attack
+## clip; "-" = none). dicNames "heavy" names the charged swing's clip
+## ("" = the longest attack clip, "-" = keep the code pose).
 func _init(nodPlayer: AnimationPlayer, nodSkeletonIn: Skeleton3D, dicNames: Dictionary) -> void:
 	nodSkeleton = nodSkeletonIn
 	var objRig := HumanoidRig.new(nodSkeleton)
@@ -63,35 +73,89 @@ func _init(nodPlayer: AnimationPlayer, nodSkeletonIn: Skeleton3D, dicNames: Dict
 	objIdle = _find(nodPlayer, "idle", dicNames.get("idle", ""))
 	objWalk = _find(nodPlayer, "walk", dicNames.get("walk", ""))
 	objRun = _find(nodPlayer, "run", dicNames.get("run", ""))
-	objAttack = _find(nodPlayer, "attack", dicNames.get("attack", ""))
-	if objAttack and objAttack.fltHitTime < 0.0:
-		objAttack = null  # an attack needs a hit time to time the bat against
+	# an attack needs a hit time to time the hit against
+	for objClip in _find_all(nodPlayer, "attack", dicNames.get("attack", "")):
+		if objClip.fltHitTime >= 0.0:
+			objAttackArray.append(objClip)
+		else:
+			push_warning("Attack clip %s has no hit time, so it isn't used: set one in the Animation Manager's Preview (Set hit here) and assign again." % objClip.strName)
+	var strHeavy: String = dicNames.get("heavy", "")
+	if strHeavy == "":
+		for objClip in objAttackArray:
+			if objHeavy == null or objClip.fltHitTime > objHeavy.fltHitTime:
+				objHeavy = objClip  # the longest wind-up
+	elif strHeavy != "-":
+		for objClip in _find_all(nodPlayer, "attack", strHeavy):
+			if objClip.fltHitTime >= 0.0:
+				objHeavy = objClip
 
 
 func has_any() -> bool:
-	return objIdle != null or objWalk != null or objRun != null or objAttack != null
+	return objIdle != null or objWalk != null or objRun != null or not objAttackArray.is_empty()
 
 
 func summary() -> String:
 	var strPartArray := PackedStringArray()
-	for objClip in [objIdle, objWalk, objRun, objAttack]:
+	for objClip in [objIdle, objWalk, objRun]:
 		if objClip:
 			strPartArray.append(objClip.strName)
+	for objClip in objAttackArray:
+		strPartArray.append(objClip.strName)
+	if objHeavy:
+		strPartArray.append("charged: " + objHeavy.strName)
 	return ", ".join(strPartArray) if not strPartArray.is_empty() else "none"
 
 
-## Start the attack clip (fltRate > 1 plays it faster). Returns its hit
-## time and length in real seconds, or an empty dictionary if there is none.
-func start_attack(fltRate := 1.0) -> Dictionary:
-	if objAttack == null:
+## Start attack clip number intIndex (taking turns through them; fltRate > 1
+## plays it faster). Returns its hit time and length in real seconds, or an
+## empty dictionary if there are no attack clips.
+func start_attack(intIndex: int, fltRate := 1.0) -> Dictionary:
+	if objAttackArray.is_empty():
 		return {}
-	_fltAttackTime = 0.0
+	_begin(objAttackArray[posmod(intIndex, objAttackArray.size())], fltRate)
+	return {"hit": _objAttack.fltHitTime / fltRate, "end": _objAttack.fltLength / fltRate}
+
+
+## Start winding up the charged swing's clip: it stays paused at the start
+## until wind_attack() moves it on. Returns false when there is no clip.
+func start_wind() -> bool:
+	if objHeavy == null:
+		return false
+	_begin(objHeavy, 0.0)
+	return true
+
+
+## How far through the wind-up (0..1, the charge): the clip runs to just
+## before its hit, fltLead clip seconds early, and holds there.
+func wind_attack(fltAmount: float, fltLead := 0.15) -> void:
+	if _objAttack == null:
+		return
+	var fltHold := maxf(_objAttack.fltHitTime - fltLead, 0.0)
+	_fltAttackTime = fltHold * smoothstep(0.0, 1.0, clampf(fltAmount, 0.0, 1.0))
+
+
+## Let the wound-up clip go at fltRate. Returns the time to its hit and to
+## its end in real seconds, or an empty dictionary when nothing is wound.
+func release_attack(fltRate: float) -> Dictionary:
+	if _objAttack == null or _fltAttackTime < 0.0:
+		return {}
 	_fltAttackRate = fltRate
-	return {"hit": objAttack.fltHitTime / fltRate, "end": objAttack.fltLength / fltRate}
+	return {
+		"hit": maxf(_objAttack.fltHitTime - _fltAttackTime, 0.0) / fltRate,
+		"end": maxf(_objAttack.fltLength - _fltAttackTime, 0.01) / fltRate,
+	}
 
 
 func stop_attack() -> void:
+	_objAttack = null
 	_fltAttackTime = -1.0
+
+
+func _begin(objClip: Clip, fltRate: float) -> void:
+	_objAttack = objClip
+	_fltAttackTime = 0.0
+	_fltAttackRate = fltRate
+	_fltAttackAge = 0.0
 
 
 func attacking() -> bool:
@@ -101,10 +165,11 @@ func attacking() -> bool:
 ## Move the clips on. fltSpeed is the player's ground speed in m/s.
 func advance(fltDelta: float, fltSpeed: float) -> void:
 	_fltIdleTime += fltDelta
-	if _fltAttackTime >= 0.0:
+	if _objAttack:
+		_fltAttackAge += fltDelta
 		_fltAttackTime += fltDelta * _fltAttackRate
-		if _fltAttackTime >= objAttack.fltLength:
-			_fltAttackTime = -1.0
+		if _fltAttackTime >= _objAttack.fltLength:
+			stop_attack()
 	# speed -> weights along idle (0) .. walk .. run
 	var fltWalkSpeed := objWalk.fltMoveSpeed if objWalk else 0.0
 	var fltRunSpeed := objRun.fltMoveSpeed if objRun else 0.0
@@ -158,8 +223,8 @@ func apply(fltLegs: float, fltSpine: float, fltArmL: float, fltArmR: float, fltC
 		elif fltWeight > 0.001:
 			var objLoco := _locomotion(intBone, objCode)
 			objOut = objCode.slerp(objLoco, fltWeight)
-		if fltAttackWeight > 0.0 and intGroup != GROUP_LEGS and objAttack.intTrackArray[intBone] != -1:
-			objOut = objOut.slerp(objAttack.rotation(intBone, _fltAttackTime), fltAttackWeight)
+		if fltAttackWeight > 0.0 and intGroup != GROUP_LEGS and _objAttack.intTrackArray[intBone] != -1:
+			objOut = objOut.slerp(_objAttack.rotation(intBone, _fltAttackTime), fltAttackWeight)
 		if objOut != objCode:
 			nodSkeleton.set_bone_pose_rotation(intBone, objOut)
 	if _intHips != -1 and fltLegs * fltLocomotion > 0.001:
@@ -183,11 +248,11 @@ func arm_r_weight() -> float:
 
 
 ## How much the attack clip is showing: 0 when none plays, easing in over
-## its first 0.08 s and out over its last 0.15 s.
+## its first 0.08 s and out over its last 0.15 s (of the clip).
 func attack_weight() -> float:
-	if _fltAttackTime < 0.0:
+	if _objAttack == null:
 		return 0.0
-	return clampf(minf(_fltAttackTime / 0.08, (objAttack.fltLength - _fltAttackTime) / 0.15), 0.0, 1.0)
+	return clampf(minf(_fltAttackAge / 0.08, (_objAttack.fltLength - _fltAttackTime) / 0.15), 0.0, 1.0)
 
 
 func _time_in(objClip: Clip, fltOwnTime: float) -> float:
@@ -212,20 +277,36 @@ func _locomotion(intBone: int, objFallback: Quaternion) -> Quaternion:
 	return objOut if fltTotal > 0.0 else objFallback
 
 
+## The first clip of strType (or the one named strName).
 func _find(nodPlayer: AnimationPlayer, strType: String, strName: String) -> Clip:
-	var strPick := ""
-	for strAnim in nodPlayer.get_animation_list():
+	var objFoundArray := _find_all(nodPlayer, strType, strName)
+	return objFoundArray[0] if not objFoundArray.is_empty() else null
+
+
+## Every clip tagged strType, or just the one named strName ("-" = none).
+## The name can be given with or without its library ("swing" or
+## "tagged/swing").
+func _find_all(nodPlayer: AnimationPlayer, strType: String, strName: String) -> Array[Clip]:
+	var objFoundArray: Array[Clip] = []
+	if strName == "-":
+		return objFoundArray
+	var strAnimArray := Array(nodPlayer.get_animation_list())
+	strAnimArray.sort()
+	for strAnim in strAnimArray:
 		var resAnimation := nodPlayer.get_animation(strAnim)
 		var strBare := String(strAnim).get_slice("/", String(strAnim).get_slice_count("/") - 1)
 		if strName != "":
 			if strBare == strName or String(strAnim) == strName:
-				strPick = strAnim
+				objFoundArray.append(_make_clip(nodPlayer, strAnim, strType))
 				break
 		elif resAnimation.get_meta(&"clip_type", "") == strType:
-			strPick = strAnim
-			break
-	if strPick == "":
-		return null
+			objFoundArray.append(_make_clip(nodPlayer, strAnim, strType))
+	if strName != "" and objFoundArray.is_empty():
+		push_warning("Player clip \"%s\" not found in %s" % [strName, nodPlayer.name])
+	return objFoundArray
+
+
+func _make_clip(nodPlayer: AnimationPlayer, strPick: String, strType: String) -> Clip:
 	var objClip := Clip.new()
 	objClip.resAnimation = nodPlayer.get_animation(strPick)
 	objClip.strName = strPick

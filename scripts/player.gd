@@ -28,8 +28,10 @@ extends CharacterBody3D
 ## Animation: poses are built in code (PlayerPose) unless clips have been
 ## assigned to the player with the Animation Manager (bottom panel in the
 ## editor). Then tagged idle, walk and run clips drive the body, blended by
-## speed, and a tagged attack clip with a hit time replaces the quick swing
-## (see PlayerClips). The charged swing and barge stay code poses.
+## speed, and tagged attack clips with a hit time replace the quick swings
+## (taking turns through them) and the charged swing (the longest one by
+## default, wound up while the button is held). See PlayerClips. The barge
+## stays a code pose.
 
 const WALK_SPEED := 5.0
 const SPRINT_SPEED := 8.0
@@ -103,12 +105,20 @@ const COMBAT_FACING_TIME := 1.2
 @export var strIdleClip := ""
 @export var strWalkClip := ""
 @export var strRunClip := ""
-## A tagged attack clip with a hit time replaces the quick swing. Leave
-## empty to use the first one, or switch off with bolUseAttackClip.
+## Tagged attack clips with a hit time replace the quick swing. Empty =
+## take turns through all of them; a name = only that one. Switch them off
+## with bolUseAttackClip.
 @export var strAttackClip := ""
 @export var bolUseAttackClip := true
 ## Attack clip playback speed (Mixamo swings are often slow for a game).
 @export_range(0.5, 3.0, 0.05) var fltAttackClipRate := 1.4
+## The attack clip the charged (hold) swing winds up: empty = the one with
+## the longest wind-up (latest hit time). Switch off with bolUseHeavyClip
+## to keep the code wind-up pose.
+@export var strHeavyClip := ""
+@export var bolUseHeavyClip := true
+## How fast the charged swing's clip plays once the button is let go.
+@export_range(0.5, 4.0, 0.05) var fltHeavyClipRate := 1.8
 ## Most a walk or run clip is sped up to keep up with the player before
 ## the feet start to slide.
 @export_range(1.0, 3.0, 0.05) var fltClipRateMax := 1.6
@@ -176,6 +186,12 @@ var _fltFightLayer := 0.0
 var _fltLightHit := LIGHT_HIT_TIME
 var _fltLightChain := LIGHT_CHAIN_TIME
 var _fltLightEnd := LIGHT_END
+## Charged swing timeline in use: from the clip, or the constants.
+var _fltHeavyHit := HEAVY_HIT_TIME
+var _fltHeavyFree := HEAVY_FREE_TIME
+var _fltHeavyEnd := HEAVY_END
+## Which attack clip the next quick swing plays (they take turns).
+var _intAttackTurn := 0
 var _trnHandRest := Basis.IDENTITY
 ## When true, attack input comes from bolTestAttackHeld instead of the mouse.
 var bolTestInput := false
@@ -209,6 +225,7 @@ func _setup_clips() -> void:
 		return
 	var objFound := PlayerClips.new(nodClipPlayer, nodSkeleton, {
 		"idle": strIdleClip, "walk": strWalkClip, "run": strRunClip, "attack": strAttackClip if bolUseAttackClip else "-",
+		"heavy": strHeavyClip if bolUseHeavyClip else "-",
 	})
 	if not objFound.has_any():
 		return
@@ -367,10 +384,12 @@ func _update_combat(fltDelta: float) -> void:
 				_finish()
 		ACT_CHARGE:
 			_fltCharge = clampf(_fltActionTime / CHARGE_TIME, 0.0, 1.0)
+			if objClips:
+				objClips.wind_attack(_fltCharge)
 			if not bolHeld:
 				_start(ACT_HEAVY)
 		ACT_HEAVY:
-			if _intHitsDone == 0 and _fltActionTime >= HEAVY_HIT_TIME:
+			if _intHitsDone == 0 and _fltActionTime >= _fltHeavyHit:
 				_intHitsDone = 1
 				_hit(HEAVY_RANGE, HEAVY_HALF_ANGLE, {
 					"damage": lerpf(HEAVY_DAMAGE_MIN, HEAVY_DAMAGE_MAX, _fltCharge),
@@ -378,7 +397,7 @@ func _update_combat(fltDelta: float) -> void:
 					"sideways": 0.5, "knockdown": _fltCharge >= HEAVY_KNOCKDOWN_CHARGE,
 					"max_targets": int(round(lerpf(HEAVY_TARGETS_MIN, HEAVY_TARGETS_MAX, _fltCharge))),
 				}, 0.06 + 0.05 * _fltCharge, 0.5 + 0.5 * _fltCharge)
-			if _fltActionTime >= HEAVY_END:
+			if _fltActionTime >= _fltHeavyEnd:
 				_finish()
 		ACT_BARGE:
 			if _intHitsDone < BARGE_HIT_TIMES.size() and _fltActionTime >= BARGE_HIT_TIMES[_intHitsDone]:
@@ -407,14 +426,16 @@ func _can_act() -> bool:
 		ACT_LIGHT:
 			return _fltActionTime >= _fltLightChain
 		ACT_HEAVY:
-			return _fltActionTime >= HEAVY_FREE_TIME
+			return _fltActionTime >= _fltHeavyFree
 	return false
 
 
 func _barge_ready() -> bool:
 	if _intAction != ACT_HEAVY or _fltCharge < BARGE_MIN_CHARGE:
 		return false
-	return _fltActionTime >= BARGE_WINDOW_START and _fltActionTime <= BARGE_WINDOW_END
+	# from just after the hit (a clip's hit can come later than the code swing's)
+	var fltStart := maxf(BARGE_WINDOW_START, _fltHeavyHit + 0.15)
+	return _fltActionTime >= fltStart and _fltActionTime <= maxf(BARGE_WINDOW_END, fltStart + 0.6)
 
 
 func _start(intAction: int) -> void:
@@ -424,13 +445,27 @@ func _start(intAction: int) -> void:
 		_fltLightHit = LIGHT_HIT_TIME
 		_fltLightChain = LIGHT_CHAIN_TIME
 		_fltLightEnd = LIGHT_END
-		var dicClip := objClips.start_attack(fltAttackClipRate) if objClips else {}
+		_intAttackTurn = _intAttackTurn + 1 if bolCombo else 0
+		var dicClip := objClips.start_attack(_intAttackTurn, fltAttackClipRate) if objClips else {}
 		if not dicClip.is_empty():
 			# the clip sets the timing; the next swing can start once this one has hit
 			_fltLightHit = dicClip.hit
 			_fltLightEnd = dicClip.end
 			_fltLightChain = minf(dicClip.hit + 0.1, dicClip.end)
 			_bolForehand = true
+	elif intAction == ACT_CHARGE:
+		if objClips:
+			objClips.stop_attack()
+			objClips.start_wind()
+	elif intAction == ACT_HEAVY:
+		_fltHeavyHit = HEAVY_HIT_TIME
+		_fltHeavyFree = HEAVY_FREE_TIME
+		_fltHeavyEnd = HEAVY_END
+		var dicClip := objClips.release_attack(fltHeavyClipRate) if objClips else {}
+		if not dicClip.is_empty():
+			_fltHeavyHit = dicClip.hit
+			_fltHeavyEnd = maxf(dicClip.end, dicClip.hit + 0.05)
+			_fltHeavyFree = minf(dicClip.hit + 0.35, _fltHeavyEnd)
 	elif objClips:
 		objClips.stop_attack()
 	if intAction != ACT_HEAVY:
