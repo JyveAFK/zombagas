@@ -78,8 +78,9 @@ const FALL_TIME := 0.4
 const DOWN_TIME := 2.2
 const DOWN_VARIATION := 1.2
 const GETUP_TIME := 0.8
-## Corpses lie for CORPSE_TIME, sink into the ground over SINK_TIME, and the
-## zombie comes back as a fresh one somewhere out of sight.
+## Corpses lie for fltCorpseTime (default CORPSE_TIME), sink into the ground
+## over SINK_TIME, and then either come back as a fresh zombie somewhere out
+## of sight or, with bolStayDead, leave the horde for good.
 const CORPSE_TIME := 6.0
 const SINK_TIME := 1.5
 const RESPAWN_MIN_DISTANCE := 45.0
@@ -176,6 +177,14 @@ signal boss_killed(vc3Position: Vector3, fltHealed: float)
 ## Chasing zombies within this distance turn to face the player, even when
 ## they are stuck in the crowd or being shoved sideways.
 @export var fltFacePlayerRadius := 6.0
+## Killed zombies stay dead: once the body has sunk away it leaves the horde
+## instead of coming back as a fresh zombie, so the horde thins out as you
+## kill. Off = the horde always keeps its size (dead ones respawn out of
+## sight).
+@export var bolStayDead := false
+## Seconds a body lies on the ground before it sinks away. Longer leaves
+## more bodies about (each still costs a little to simulate and draw).
+@export_range(0.0, 600.0, 0.5) var fltCorpseTime := CORPSE_TIME
 @export_group("Bosses")
 ## How many of the horde are bosses. Set when the horde spawns (set_count).
 @export_range(0, 64, 1) var intBossCount := 3
@@ -233,6 +242,9 @@ var intGrabbing := 0
 ## Zombies lying down (down or dead) as of the last sim step, plus any
 ## knocked down since. While it is 0 the per-zombie lying checks are skipped.
 var _intLyingCount := 0
+## Dead zombies to take out of the horde after this frame's simulation
+## (bolStayDead), in the order found.
+var _intRemoveArray := PackedInt32Array()
 
 var objFlow: FlowField
 var dicStats := {
@@ -853,6 +865,8 @@ func _simulate(fltDelta: float) -> void:
 			fltTargetYawArray[intIndex] = atan2(-vc2Vel.x, -vc2Vel.y)
 		_move_to(intIndex, vc2NewPos, fltSpeed, fltDelta)
 
+	if not _intRemoveArray.is_empty():
+		_remove_dead()
 	dicStats.chasing = intChasing
 	dicStats.knocked = intKnocked
 	_intLyingCount = intLying
@@ -878,8 +892,11 @@ func _simulate_knocked(intIndex: int, fltDelta: float) -> void:
 		intStateArray[intIndex] = STATE_CHASE
 		fltStateTimeArray[intIndex] = 0.0
 		return
-	if intState == STATE_DEAD and fltTime >= CORPSE_TIME + SINK_TIME:
-		_respawn(intIndex)
+	if intState == STATE_DEAD and fltTime >= fltCorpseTime + SINK_TIME:
+		if bolStayDead:
+			_intRemoveArray.append(intIndex)  # taken out after this loop over the horde
+		else:
+			_respawn(intIndex)
 		return
 
 	var vc2Pos := vc2PosArray[intIndex]
@@ -942,8 +959,8 @@ func _simulate_knocked(intIndex: int, fltDelta: float) -> void:
 	vc2VelocityArray[intIndex] = vc2Vel
 	vc2PosArray[intIndex] = vc2NewPos
 	var fltGround := objFlow.height_at(vc2NewPos)
-	if intState == STATE_DEAD and fltTime > CORPSE_TIME:
-		fltGround -= (fltTime - CORPSE_TIME) / SINK_TIME * 0.6
+	if intState == STATE_DEAD and fltTime > fltCorpseTime:
+		fltGround -= (fltTime - fltCorpseTime) / SINK_TIME * 0.6
 	fltHeightArray[intIndex] = lerpf(fltHeightArray[intIndex], fltGround, minf(1.0, fltDelta * 10.0))
 
 
@@ -990,6 +1007,52 @@ func _respawn(intIndex: int) -> void:
 	fltStateTimeArray[intIndex] = 0.0
 	intStateArray[intIndex] = STATE_IDLE
 	_fresh_look(intIndex)
+
+
+## Take the zombies listed in _intRemoveArray out of the horde for good. Each
+## one's place is filled by the last zombie in the arrays, then the arrays
+## shrink by one. Highest index first, so a zombie still waiting to be
+## removed is never the one moved.
+func _remove_dead() -> void:
+	_intRemoveArray.sort()
+	for intAt in range(_intRemoveArray.size() - 1, -1, -1):
+		var intIndex := _intRemoveArray[intAt]
+		if intIndex >= intCount:
+			continue
+		# its 3D body, if it has one, goes back to the pool
+		var intSlot := _intAgentSlotArray[intIndex]
+		if intSlot != -1:
+			_intSlotAgentArray[intSlot] = -1
+			_nodNearPoolArray[intSlot].visible = false
+		var intLast := intCount - 1
+		if intIndex != intLast:
+			vc2PosArray[intIndex] = vc2PosArray[intLast]
+			fltHeightArray[intIndex] = fltHeightArray[intLast]
+			vc2VelocityArray[intIndex] = vc2VelocityArray[intLast]
+			fltYawArray[intIndex] = fltYawArray[intLast]
+			fltTargetYawArray[intIndex] = fltTargetYawArray[intLast]
+			fltSpeedArray[intIndex] = fltSpeedArray[intLast]
+			fltPhaseArray[intIndex] = fltPhaseArray[intLast]
+			fltScaleArray[intIndex] = fltScaleArray[intLast]
+			intStateArray[intIndex] = intStateArray[intLast]
+			intTierArray[intIndex] = intTierArray[intLast]
+			intVariantArray[intIndex] = intVariantArray[intLast]
+			fltTintSeedArray[intIndex] = fltTintSeedArray[intLast]
+			fltFadeArray[intIndex] = fltFadeArray[intLast]
+			fltHealthArray[intIndex] = fltHealthArray[intLast]
+			fltStateTimeArray[intIndex] = fltStateTimeArray[intLast]
+			intBossArray[intIndex] = intBossArray[intLast]
+			fltSizeArray[intIndex] = fltSizeArray[intLast]
+			_intNearStampArray[intIndex] = _intNearStampArray[intLast]
+			var intLastSlot := _intAgentSlotArray[intLast]
+			_intAgentSlotArray[intIndex] = intLastSlot
+			if intLastSlot != -1:
+				_intSlotAgentArray[intLastSlot] = intIndex
+			for intFloat in BLOB_STRIDE:
+				_fltBlobBufferArray[intIndex * BLOB_STRIDE + intFloat] = _fltBlobBufferArray[intLast * BLOB_STRIDE + intFloat]
+		_intAgentSlotArray[intLast] = -1
+		set_count(intLast)
+	_intRemoveArray.resize(0)
 
 
 ## A respawned zombie is a "new" one: give it fresh clothes.
