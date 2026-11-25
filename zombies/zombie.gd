@@ -20,6 +20,9 @@ extends CharacterBody3D
 ## Pose used for the far-distance images (arms reaching), and by zombies
 ## grabbing at the player.
 @export var strFarPoseAnimation := &"reach"
+## Clawing at the player once it has hold of them. Only the 3D zombies
+## play it; nothing bakes it into sprites.
+@export var strAttackAnimation := &"attack"
 ## Hit reactions (see set_reaction).
 @export var strStaggerAnimation := &"stagger"
 @export var strFallenAnimation := &"fallen"
@@ -29,6 +32,7 @@ const REACT_WALK := 0
 const REACT_REACH := 1
 const REACT_STAGGER := 2
 const REACT_FALLEN := 3
+const REACT_ATTACK := 4
 
 var resVariant: ZombieVariant
 var _resMaterial: Material
@@ -108,6 +112,7 @@ func set_fall(fltFall: float) -> void:
 ## Show a hit reaction or attack instead of the walk cycle.
 ##   REACT_WALK     fltT = walk phase 0..1
 ##   REACT_REACH    fltT = 0..1 through the grab loop
+##   REACT_ATTACK   fltT = 0..1 through the swipe loop (left, then right)
 ##   REACT_STAGGER  fltT = 0..1 through the knock-back
 ##   REACT_FALLEN   fltT = 0..1 through the lying loop; fltFall from set_fall
 func set_reaction(intReaction: int, fltT: float, fltFall: float) -> void:
@@ -115,6 +120,11 @@ func set_reaction(intReaction: int, fltT: float, fltFall: float) -> void:
 	match intReaction:
 		REACT_REACH:
 			pose(strFarPoseAnimation, fltT)
+		REACT_ATTACK:
+			if nodAnim.has_animation(strAttackAnimation):
+				pose(strAttackAnimation, fltT)
+			else:
+				pose(strFarPoseAnimation, fltT)
 		REACT_STAGGER:
 			pose(strStaggerAnimation, fltT)
 		REACT_FALLEN:

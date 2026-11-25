@@ -97,7 +97,8 @@ const KNOCK_TRANSFER_MIN := 1.6
 const KNOCK_STAGGER_MIN := 2.4
 ## Chasing zombies within fltStopDistance + GRAB_MARGIN of the player reach
 ## for them; after GRAB_DELAY seconds there they count as grabbing (see
-## intGrabbing). Grabs are a hook for now: they only slow the player.
+## intGrabbing). Grabbing zombies drain the player's health and, in 3D,
+## claw at them (see fltAttackSpeed).
 const GRAB_MARGIN := 0.35
 const GRAB_DELAY := 0.6
 ## Billboards of lying zombies get this frame index, which the billboard
@@ -177,6 +178,9 @@ signal boss_killed(vc3Position: Vector3, fltHealed: float)
 ## Chasing zombies within this distance turn to face the player, even when
 ## they are stuck in the crowd or being shoved sideways.
 @export var fltFacePlayerRadius := 6.0
+## Swipe loops per second for 3D zombies grabbing the player (each loop is
+## a left then a right swipe). Only the 3D bodies show attacks.
+@export_range(0.1, 3.0, 0.05) var fltAttackSpeed := 0.8
 ## Killed zombies stay dead: once the body has sunk away it leaves the horde
 ## instead of coming back as a fresh zombie, so the horde thins out as you
 ## kill. Off = the horde always keeps its size (dead ones respawn out of
@@ -208,6 +212,8 @@ signal boss_killed(vc3Position: Vector3, fltHealed: float)
 @export var bolBossKnockdown := false
 ## Health the player gets back for killing a boss.
 @export_range(0.0, 200.0, 1.0) var fltBossKillHeal := 40.0
+## Bosses swipe at fltAttackSpeed times this: slower, heavier blows.
+@export_range(0.1, 2.0, 0.05) var fltBossAttackSpeed := 0.6
 @export_group("")
 
 ## Obstacle footprints for the flow field; nodObstacles adds to these.
@@ -1389,7 +1395,12 @@ func _put_boss_sprite(intIndex: int, fltDistSq: float, fltMidSq: float, fltMidEn
 func _show_reaction(nodZombie: Zombie, intIndex: int) -> void:
 	var intState := intStateArray[intIndex]
 	var fltTime := fltStateTimeArray[intIndex]
-	if intState == STATE_CHASE and fltTime > 0.0:
+	if intState == STATE_CHASE and fltTime > GRAB_DELAY:
+		# has hold: claw at the player, starting from the reach so it
+		# eases in (the attack loop starts with both arms forward)
+		var fltSpeed := fltAttackSpeed * (fltBossAttackSpeed if intBossArray[intIndex] != 0 else 1.0)
+		nodZombie.set_reaction(Zombie.REACT_ATTACK, fposmod((fltTime - GRAB_DELAY) * fltSpeed, 1.0), 0.0)
+	elif intState == STATE_CHASE and fltTime > 0.0:
 		nodZombie.set_reaction(Zombie.REACT_REACH, fposmod(_fltTime * 0.9 + fltTintSeedArray[intIndex], 1.0), 0.0)
 	elif intState == STATE_STAGGER:
 		nodZombie.set_reaction(Zombie.REACT_STAGGER, minf(fltTime / STAGGER_TIME, 1.0), 0.0)

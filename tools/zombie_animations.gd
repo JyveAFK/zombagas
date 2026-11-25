@@ -1,6 +1,8 @@
 class_name ZombieAnimations
 extends RefCounted
-## Builds the zombie AnimationLibrary (walk, idle, reach) for the shared rig.
+## Builds the zombie AnimationLibrary (walk, idle, reach, attack, stagger,
+## fallen) for the shared rig. "attack" is only played by the full 3D
+## zombies: no sprite bake uses it.
 ##
 ## Poses are written as rotations in model space ("swing the left thigh
 ## forward 0.45 rad", "point the arms forward"), applied on top of the
@@ -20,6 +22,8 @@ const SAMPLES := 16
 const WALK_LENGTH := 1.4
 const IDLE_LENGTH := 2.4
 const REACH_LENGTH := 1.0
+## One attack loop: a swipe with the left arm, then one with the right.
+const ATTACK_LENGTH := 1.2
 const STAGGER_LENGTH := 1.0
 const FALLEN_LENGTH := 3.0
 
@@ -29,6 +33,7 @@ static func build(nodSkeleton: Skeleton3D, strSkeletonPath: String) -> Animation
 	resLibrary.add_animation(&"walk", _make(nodSkeleton, strSkeletonPath, WALK_LENGTH, _walk_pose))
 	resLibrary.add_animation(&"idle", _make(nodSkeleton, strSkeletonPath, IDLE_LENGTH, _idle_pose))
 	resLibrary.add_animation(&"reach", _make(nodSkeleton, strSkeletonPath, REACH_LENGTH, _reach_pose))
+	resLibrary.add_animation(&"attack", _make(nodSkeleton, strSkeletonPath, ATTACK_LENGTH, _attack_pose))
 	resLibrary.add_animation(&"stagger", _make(nodSkeleton, strSkeletonPath, STAGGER_LENGTH, _stagger_pose))
 	resLibrary.add_animation(&"fallen", _make(nodSkeleton, strSkeletonPath, FALLEN_LENGTH, _fallen_pose))
 	return resLibrary
@@ -107,6 +112,76 @@ static func _reach_pose(fltT: float) -> Dictionary:
 		"Hand_L": _rot(0.3 + 0.2 * fltCos, 0.0, 0.0),
 		"Hand_R": _rot(0.3 - 0.2 * fltCos, 0.0, 0.0),
 	}
+
+
+## Clawing at the player once it has hold: the left arm winds up high and
+## rakes down and across, then the right does the same, while the other
+## arm keeps grabbing forward. The body twists into each swipe and the
+## head lunges in to bite. t = 0 and 0.5 are both arms forward, close to
+## the reach pose, so the switch from reaching to attacking is soft.
+static func _attack_pose(fltT: float) -> Dictionary:
+	var vc3Left := _swipe(fltT * 2.0)
+	var vc3Right := _swipe(fltT * 2.0 - 1.0)
+	var fltStrikeL := _strike(fltT * 2.0)
+	var fltStrikeR := _strike(fltT * 2.0 - 1.0)
+	var fltStrike := fltStrikeL + fltStrikeR
+	var fltWindL := _wind(fltT * 2.0)
+	var fltWindR := _wind(fltT * 2.0 - 1.0)
+	# twist: positive turns the left shoulder back (wind-up of a left swipe)
+	var fltTwist := 0.22 * (fltWindL - fltWindR) - 0.3 * (fltStrikeL - fltStrikeR)
+	var fltSin := sin(fltT * TAU * 2.0)
+	return {
+		"Pelvis": _rot(0.0, fltTwist * 0.4, 0.0),
+		"@hips_drop": 0.05 + 0.03 * fltStrike,
+		"Thigh_L": _rot(-0.4, 0.0, 0.0),
+		"Thigh_R": _rot(0.25, 0.0, 0.0),
+		"calf_l": _rot(0.3, 0.0, 0.0),
+		"calf_r": _rot(0.35, 0.0, 0.0),
+		"spine_01": _rot(0.3 + 0.15 * fltStrike - 0.08 * (fltWindL + fltWindR), fltTwist * 0.5, fltSin * 0.04),
+		"spine_02": _rot(0.12 + 0.08 * fltStrike, fltTwist * 0.5, 0.0),
+		"head": _rot(-0.05 + 0.3 * fltStrike, 0.0, 0.15 * (fltWindL - fltWindR)),
+		"UpperArm_L": Basis(Vector3.UP, vc3Left.y) * _arm_forward(true, vc3Left.x),
+		"UpperArm_R": Basis(Vector3.UP, -vc3Right.y) * _arm_forward(false, vc3Right.x),
+		"lowerarm_l": _rot(vc3Left.z, 0.0, 0.0),
+		"lowerarm_r": _rot(vc3Right.z, 0.0, 0.0),
+		"Hand_L": _rot(0.3 + 0.4 * fltStrikeL, 0.0, 0.0),
+		"Hand_R": _rot(0.3 + 0.4 * fltStrikeR, 0.0, 0.0),
+	}
+
+
+## One arm's swipe at s = 0..1 (outside that: grabbing forward), as
+## Vector3(drop for _arm_forward, turn out to the side, elbow bend).
+## Key poses: forward grab -> wound up high and out (0.42) -> raked down
+## and across the body (0.6) -> back to the forward grab.
+static func _swipe(fltS: float) -> Vector3:
+	var vc3Grab := Vector3(-0.25, 0.0, 0.1)
+	var vc3Wound := Vector3(-1.4, 0.45, 1.1)
+	var vc3Raked := Vector3(0.3, -0.65, 0.2)
+	if fltS <= 0.0 or fltS >= 1.0:
+		return vc3Grab
+	if fltS < 0.42:
+		return vc3Grab.lerp(vc3Wound, smoothstep(0.0, 0.42, fltS))
+	if fltS < 0.6:
+		return vc3Wound.lerp(vc3Raked, smoothstep(0.42, 0.6, fltS))
+	return vc3Raked.lerp(vc3Grab, smoothstep(0.6, 1.0, fltS))
+
+
+## How wound up one swipe is at s (0..1): peaks as the arm is raised.
+static func _wind(fltS: float) -> float:
+	if fltS <= 0.0 or fltS >= 0.6:
+		return 0.0
+	if fltS < 0.42:
+		return smoothstep(0.0, 0.42, fltS)
+	return 1.0 - smoothstep(0.42, 0.6, fltS)
+
+
+## How hard one swipe is striking at s (0..1): peaks as the claws rake down.
+static func _strike(fltS: float) -> float:
+	if fltS <= 0.42 or fltS >= 1.0:
+		return 0.0
+	if fltS < 0.6:
+		return smoothstep(0.42, 0.6, fltS)
+	return 1.0 - smoothstep(0.6, 1.0, fltS)
 
 
 ## Knocked back by a hit: rocks back on the heels, arms flung up and out,
