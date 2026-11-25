@@ -14,6 +14,13 @@ extends CharacterBody3D
 ##               Bat (player/weapons/bat.tscn, or any weapon scene)
 ##     CameraYaw / CameraPitch / SpringArm3D / Camera3D
 ##
+## Health: zombies that have hold of you (Horde.intGrabbers, set every
+## frame) hurt you, fltGrabDamage a second each, up to intGrabbersHurting of
+## them at once. Out of the fight (nobody grabbing, no damage for
+## fltRegenDelay seconds) health creeps back up to fltRegenCap of the max.
+## HealthPickup nodes in the level heal you (heal()). At 0 you die: the
+## controls stop and the body drops, and the GameHud offers a restart.
+##
 ## Combat (left mouse button):
 ##   tap   quick swing, alternating forehand and backhand while you keep
 ##         tapping; staggers up to LIGHT_MAX_TARGETS zombies, kills in about 3
@@ -151,12 +158,43 @@ const BAT_SCENE := "res://player/weapons/bat.tscn"
 ## weapon-holding idle (e.g. a Mixamo sword idle) tagged as anything works.
 @export var strHoldClip := ""
 
+@export_group("Health")
+@export var fltMaxHealth := 100.0
+## Damage a second from each zombie that has hold of you.
+@export_range(0.0, 50.0, 0.5) var fltGrabDamage := 4.0
+## Most zombies that hurt you at once (more still slow you down).
+@export_range(1, 20) var intGrabbersHurting := 6
+## Seconds with nobody grabbing you and no damage before health regrows.
+@export_range(0.0, 30.0, 0.5) var fltRegenDelay := 4.0
+## Health regrown a second once it starts.
+@export_range(0.0, 50.0, 0.5) var fltRegenRate := 5.0
+## Regen only refills up to this share of fltMaxHealth (1 = all the way);
+## pickups heal past it.
+@export_range(0.0, 1.0, 0.05) var fltRegenCap := 0.6
+## No damage at all (for trying out the level).
+@export var bolInvulnerable := false
+
 @export_group("")
+
+signal health_changed(fltHealth: float, fltMax: float)
+signal hurt(fltAmount: float)
+signal healed(fltAmount: float)
+signal died
+
+## Current health, 0..fltMaxHealth.
+var fltHealth := 100.0
+var bolDead := false
+## Set by the GameHud when the level is won or lost: no moving or swinging.
+var bolControlsLocked := false
+## Seconds since the last damage (for the regen delay and the HUD).
+var fltSinceHurt := 99.0
+var _fltDeathTime := 0.0
+var _fltDeathYaw := 0.0
 
 ## 0 = free, 1 = fully hemmed in. Written every frame by the horde.
 var fltCrowdDrag := 0.0
-## Zombies currently grabbing at the player, written by the horde. A hook
-## for later (damage, shaking them off); for now they just slow you down.
+## Zombies currently grabbing at the player, written by the horde. They slow
+## you down and hurt you (see the Health exports).
 var intGrabbers := 0
 ## The horde to hit. Set by main.gd.
 var nodHorde: Horde
@@ -211,9 +249,13 @@ var _intAttackTurn := 0
 ## When true, attack input comes from bolTestAttackHeld instead of the mouse.
 var bolTestInput := false
 var bolTestAttackHeld := false
+## Movement input used instead of the keys when bolTestInput is on.
+var vc2TestMove := Vector2.ZERO
 
 
 func _ready() -> void:
+	add_to_group("player")
+	fltHealth = fltMaxHealth
 	_nodArm.add_excluded_object(get_rid())
 	nodCamera.make_current()
 	var nodFoundArray := nodModel.find_children("*", "Skeleton3D", true, false)
@@ -309,13 +351,17 @@ func _unhandled_input(objEvent: InputEvent) -> void:
 
 
 func _physics_process(fltDelta: float) -> void:
-	_update_combat(fltDelta)
+	_update_health(fltDelta)
+	if not bolControlsLocked:
+		_update_combat(fltDelta)
 
 	var vc2Input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	if bolControlsLocked or bolTestInput:
+		vc2Input = vc2TestMove if bolTestInput and not bolControlsLocked else Vector2.ZERO
 	var vc3Dir := _nodYaw.global_basis * Vector3(vc2Input.x, 0.0, vc2Input.y)
 	vc3Dir.y = 0.0
 	vc3Dir = vc3Dir.normalized() * minf(vc2Input.length(), 1.0)
-	var bolSprint := Input.is_action_pressed("sprint") and _intAction == ACT_NONE
+	var bolSprint := Input.is_action_pressed("sprint") and _intAction == ACT_NONE and not bolControlsLocked
 	var fltTopSpeed := SPRINT_SPEED if bolSprint else WALK_SPEED
 	fltTopSpeed *= _action_speed_scale()
 	fltTopSpeed *= 1.0 - 0.75 * fltCrowdDrag
@@ -350,6 +396,8 @@ func _physics_process(fltDelta: float) -> void:
 	_fltRun = move_toward(_fltRun, clampf(fltSpeed / WALK_SPEED, 0.0, 1.0), fltDelta * 6.0)
 	_fltRunPhase = fposmod(_fltRunPhase + fltSpeed * fltDelta / STRIDE_LENGTH, 1.0)
 	_update_pose(fltDelta)
+	if bolDead:
+		_update_death_fall(fltDelta)
 
 
 func _process(fltDelta: float) -> void:
@@ -358,6 +406,73 @@ func _process(fltDelta: float) -> void:
 	var fltAmount := _fltShake * _fltShake
 	nodCamera.h_offset = (randf() - 0.5) * fltAmount * 0.25
 	nodCamera.v_offset = (randf() - 0.5) * fltAmount * 0.25
+
+
+# --- health ----------------------------------------------------------------------
+
+func _update_health(fltDelta: float) -> void:
+	fltSinceHurt += fltDelta
+	if bolDead:
+		return
+	var intHurting := mini(intGrabbers, intGrabbersHurting)
+	if intHurting > 0 and not bolInvulnerable and not bolControlsLocked:
+		take_damage(fltGrabDamage * intHurting * fltDelta)
+	elif intGrabbers == 0 and fltSinceHurt >= fltRegenDelay:
+		var fltCap := fltMaxHealth * fltRegenCap
+		if fltHealth < fltCap:
+			fltHealth = minf(fltHealth + fltRegenRate * fltDelta, fltCap)
+			health_changed.emit(fltHealth, fltMaxHealth)
+
+
+## Lose fltAmount health; dies at 0.
+func take_damage(fltAmount: float) -> void:
+	if bolDead or fltAmount <= 0.0:
+		return
+	fltHealth = maxf(fltHealth - fltAmount, 0.0)
+	fltSinceHurt = 0.0
+	_fltShake = maxf(_fltShake, minf(0.25, fltAmount * 2.0))
+	hurt.emit(fltAmount)
+	health_changed.emit(fltHealth, fltMaxHealth)
+	if fltHealth <= 0.0:
+		_die()
+
+
+## Gain up to fltAmount health. Returns how much was actually healed.
+func heal(fltAmount: float) -> float:
+	if bolDead:
+		return 0.0
+	var fltBefore := fltHealth
+	fltHealth = minf(fltHealth + fltAmount, fltMaxHealth)
+	var fltGained := fltHealth - fltBefore
+	if fltGained > 0.0:
+		healed.emit(fltGained)
+		health_changed.emit(fltHealth, fltMaxHealth)
+	return fltGained
+
+
+func is_hurt() -> bool:
+	return fltHealth < fltMaxHealth
+
+
+func _die() -> void:
+	bolDead = true
+	bolControlsLocked = true
+	_fltDeathTime = 0.0
+	_fltDeathYaw = nodVisual.rotation.y
+	if _intAction != ACT_NONE:
+		_finish()
+	if objClips:
+		objClips.stop_attack()
+	_fltShake = maxf(_fltShake, 0.8)
+	died.emit()
+
+
+## Placeholder death: the body topples over backwards from the feet.
+func _update_death_fall(fltDelta: float) -> void:
+	_fltDeathTime += fltDelta
+	var fltFall := clampf(_fltDeathTime / 0.7, 0.0, 1.0)
+	fltFall = fltFall * fltFall  # speeds up as it goes over
+	nodVisual.rotation = Vector3(-fltFall * PI * 0.47, _fltDeathYaw, 0.0)
 
 
 func _attack_held() -> bool:

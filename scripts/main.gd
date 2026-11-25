@@ -1,17 +1,22 @@
 extends Node3D
-## Horde prototype test arena.
+## The playable level: fight from the start to the objective beacon.
 ##
 ## Everything to tweak lives in main.tscn so it can be edited in the editor:
 ## the WorldEnvironment, the sun, the Level (ground, terrace, obstacle boxes,
-## objective), the Player (player/player.tscn) and the Horde (crowd size, LOD
-## distances and fades, behaviour, all in the Inspector). This script only
-## links them up, and adds a default for any that is missing. The HUD and
-## input map are made here.
+## objective, health pickups), the Player (player/player.tscn), the Horde
+## (crowd size, LOD distances and fades, behaviour, all in the Inspector) and
+## the GameHud (ui/game_hud.tscn: health bar, win and death screens, the
+## level's rules). This script only
+## links them up, and adds a default for any that is missing. The stats HUD
+## (F3) and the input map are made here.
 
 const PLAYER_SCENE := preload("res://player/player.tscn")
+const GAME_HUD_SCENE := preload("res://ui/game_hud.tscn")
 
 var nodPlayer: Player
 var nodHorde: Horde
+## Health bar, objective and the win/death screens (ui/game_hud.tscn).
+var nodGameHud: GameHud
 var nodHud: Label
 var _fltFpsSmooth := 60.0
 
@@ -44,6 +49,19 @@ func _ready() -> void:
 	if nodHorde.nodCamera == null:
 		nodHorde.nodCamera = nodPlayer.nodCamera
 	nodPlayer.nodHorde = nodHorde
+
+	nodGameHud = get_node_or_null("GameHud") as GameHud
+	if nodGameHud == null:
+		push_warning("main.tscn has no GameHud; adding ui/game_hud.tscn.")
+		nodGameHud = GAME_HUD_SCENE.instantiate() as GameHud
+		nodGameHud.name = "GameHud"
+		add_child(nodGameHud)
+	if nodGameHud.nodPlayer == null:
+		nodGameHud.nodPlayer = nodPlayer
+	if nodGameHud.nodHorde == null:
+		nodGameHud.nodHorde = nodHorde
+	if nodGameHud.nodObjective == null:
+		nodGameHud.nodObjective = get_node_or_null("Level/Objective") as Objective
 
 	_build_hud()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -84,7 +102,8 @@ func _process(fltDelta: float) -> void:
 		"Horde CPU: sim %.2f ms, tiers %.2f ms   flow field rebuild %.0f ms (background thread)" % [dicStats.sim_ms, dicStats.tier_ms, dicStats.flow_ms],
 		"Draw calls: %d   sprite atlas: %s" % [Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), dicStats.atlas],
 		"",
-		"WASD move   Shift sprint   Mouse look   Esc free mouse",
+		"Reach the beacon. Zombies that grab you hurt you; green crosses heal, and health slowly regrows out of a fight.",
+		"WASD move   Shift sprint   Mouse look   Esc free mouse   R restart (after winning or dying)",
 		"Left mouse: tap to swing (keep tapping for back-and-forth), hold to charge a heavy swing,",
 		"   tap again just after a strong charged swing to shoulder barge",
 		"= / -  add or remove 100 zombies    [ / ]  3D cap -/+ 8",
