@@ -55,6 +55,7 @@ func set_appearance(resRoster: ZombieRoster, intAppearance: int) -> void:
 		resVariant = resVariantIn
 		nodBody.mesh = resVariantIn.resMesh
 		nodBody.skin = resVariantIn.resSkin
+		_refresh_scale()
 	var resMaterialIn := resRoster.material_of(intAppearance)
 	if resMaterialIn != _resMaterial:
 		_resMaterial = resMaterialIn
@@ -73,11 +74,23 @@ func set_fade(fltFade: float) -> void:
 	nodBody.set_instance_shader_parameter("fade", fltFade)
 
 
-## Size variation is applied to the model only; physics bodies shouldn't be scaled.
+## Size variation is applied to the model only; physics bodies shouldn't be
+## scaled. The model's own size (ZombieVariant.fltModelScale) comes on top.
 func set_body_scale(fltScale: float) -> void:
 	_fltBodyScale = fltScale
 	_fltFall = -1.0
 	set_fall(0.0)
+
+
+## The drawn size: the horde's scale times the model's own.
+func drawn_scale() -> float:
+	return _fltBodyScale * (resVariant.fltModelScale if resVariant else 1.0)
+
+
+func _refresh_scale() -> void:
+	var fltFall := maxf(_fltFall, 0.0)
+	_fltFall = -1.0
+	set_fall(fltFall)
 
 
 ## Tip the whole model over backwards about the feet: 0 standing, 1 lying
@@ -87,7 +100,7 @@ func set_fall(fltFall: float) -> void:
 		return
 	_fltFall = fltFall
 	# the zombie faces -Z, so falling backwards tips +Y toward +Z: +X rotation
-	var trnBasis := Basis(Vector3.RIGHT, fltFall * PI * 0.5) * Basis(Vector3.UP, PI).scaled(Vector3.ONE * _fltBodyScale)
+	var trnBasis := Basis(Vector3.RIGHT, fltFall * PI * 0.5) * Basis(Vector3.UP, PI).scaled(Vector3.ONE * drawn_scale())
 	# lift a little as it lands so the back rests on the ground, not under it
 	nodModel.transform = Transform3D(trnBasis, Vector3(0.0, 0.12 * fltFall, 0.0))
 

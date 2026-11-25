@@ -13,5 +13,11 @@ extends Resource
 @export var resSkin: Skin
 ## Optional material that overrides the mesh's own.
 @export var resMaterialOverride: Material
+## How big this model is drawn next to the shared zombie rig (1 = the
+## rig's own size). Every model is bound to the one shared skeleton, which
+## would shrink a bigger model to the normal zombie's size; the importer
+## sets this from how much taller the model's own rig is, so it keeps its
+## size. Applied to the 3D body and the sprite bake (rebake after changing).
+@export_range(0.25, 4.0, 0.01) var fltModelScale := 1.0
 ## Relative chance of being picked when the horde spawns.
 @export_range(0.0, 10.0, 0.1) var fltWeight := 1.0

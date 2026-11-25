@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="ZombieRoster" format=3]
+
+[ext_resource type="Material" path="res://zombies/materials/zombie_body.tres" id="1_bossm"]
+[ext_resource type="Script" path="res://zombies/zombie_roster.gd" id="2_bossr"]
+[ext_resource type="Script" path="res://zombies/zombie_variant.gd" id="3_bossv"]
+
+[resource]
+script = ExtResource("2_bossr")
+resVariantArray = Array[ExtResource("3_bossv")]([])
+resMaterial = ExtResource("1_bossm")

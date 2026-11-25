@@ -101,6 +101,7 @@ func _process(fltDelta: float) -> void:
 			"   CHARGE %d%%" % roundi(nodPlayer.charge_shown() * 100.0) if nodPlayer.charge_shown() >= 0.0 else ""],
 		"Horde CPU: sim %.2f ms, tiers %.2f ms   flow field rebuild %.0f ms (background thread)" % [dicStats.sim_ms, dicStats.tier_ms, dicStats.flow_ms],
 		"Draw calls: %d   sprite atlas: %s" % [Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), dicStats.atlas],
+		"Bosses: %d   (%d killed)   boss sprites: %s" % [dicStats.bosses, dicStats.boss_kills, dicStats.boss_atlas],
 		"",
 		"Reach the beacon. Zombies that grab you hurt you; green crosses heal, and health slowly regrows out of a fight.",
 		"WASD move   Shift sprint   Mouse look   Esc free mouse   R restart (after winning or dying)",

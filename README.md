@@ -113,6 +113,14 @@ The pieces:
 
 The turned and side views are mirrored in the shader for the other side. One sheet holds colour (DXT5; its alpha also carries the tint group), the other holds normals (BC5), so the sprites are lit by the scene's sun and sky like the 3D zombies. That's about 320 KB per model, so 20 models come to about 6.5 MB.
 
+### Boss zombies
+
+A few zombies in the horde are bosses: bigger, slower, tougher, and killing one gives the player health back. Their settings are on the **Horde** node in `main.tscn`, under **Bosses**: `intBossCount` (how many of the horde are bosses), `fltBossScale` and `fltBossScaleVariation` (how much bigger they're drawn), `fltBossHealth`, `fltBossSpeed`, `fltBossKnockback` (share of a hit's knock they take), `bolBossKnockdown` (whether charged swings and barges floor them; otherwise they only stagger) and `fltBossKillHeal`. Bosses also keep more room around them, stop and grab from further away, and get hit from further away to match their size. The Horde emits `boss_killed(vc3Position, fltHealed)`.
+
+**Boss models.** Put them in `zombies/models/bosses/`, run the baker scene and press **Import zombies**: they become variants in `zombies/variants/bosses/`, listed in `zombies/boss_roster.tres`. They're bound to the same shared skeleton as the other zombies, so they need the zombie rig's bone names; a model whose own rig is taller keeps its size through the variant's `fltModelScale` (set at import, editable). The import report warns about missing bones or different proportions. Until there are boss models, bosses are the normal models scaled up.
+
+**Boss sprites.** Bosses are drawn bigger, so their billboards and far triangles come from their own bake with bigger cells: on the baker screen, set **Boss cell height** (default 160 px, about 1.6x the normal 96) and press **Bake bosses**. It saves `zombies/baked/boss_sprites.res`. The camera frames tall boss models automatically (`fltBossCaptureHeight` 0 on the SpriteBaker node), or set a height. From the command line: `-- --bake-bosses`.
+
 ## Terrain
 
 The simulation stays 2D, but the flow field bakes a ground height for every 1 m cell by raycasting the level's collision at startup. Neighbouring cells only connect when the height step is 0.5 m or less, so ramps and stairs are walkable while ledges and walls block. Slopes steeper than 50° are blocked too. Zombies take their height from the cell under them, eased so steps look smooth. The test arena has a 3 m terrace with a staircase and a ramp.

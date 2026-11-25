@@ -13,6 +13,10 @@ extends Resource
 ## Metres one cell covers in game (the billboard and far triangle size).
 @export var fltSpriteWidth := 2.0 * 64.0 / 96.0
 @export var fltSpriteHeight := 2.0
+## Metres of height the bake camera framed (SpriteBaker.CAPTURE_H for the
+## normal zombies; more for big bosses). fltSpriteHeight / this is the
+## in-game scale the sprites were baked with.
+@export var fltCaptureHeight := 2.0
 
 
 func albedo_texture() -> Texture2DArray:

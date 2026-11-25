@@ -80,6 +80,37 @@ value = 1.0
 [node name="WorldSize" type="Label" parent="Status/Panel/Box/Settings" unique_id=1757258617]
 layout_mode = 2
 
+[node name="BossCellHeightLabel" type="Label" parent="Status/Panel/Box/Settings" unique_id=1288412001]
+layout_mode = 2
+text = "Boss cell height"
+
+[node name="BossCellHeight" type="SpinBox" parent="Status/Panel/Box/Settings" unique_id=1288412002]
+layout_mode = 2
+tooltip_text = "Pixels per boss sprite cell, top to bottom. Bosses are drawn bigger, so they need more."
+min_value = 32.0
+max_value = 512.0
+step = 2.0
+value = 160.0
+suffix = "px"
+
+[node name="BossCellSize" type="Label" parent="Status/Panel/Box/Settings" unique_id=1288412003]
+layout_mode = 2
+
+[node name="BossScaleLabel" type="Label" parent="Status/Panel/Box/Settings" unique_id=1288412004]
+layout_mode = 2
+text = "Boss in-game scale"
+
+[node name="BossScale" type="SpinBox" parent="Status/Panel/Box/Settings" unique_id=1288412005]
+layout_mode = 2
+tooltip_text = "How big the boss sprites are drawn, before the horde's boss scale. 1 matches the 3D boss."
+min_value = 0.25
+max_value = 4.0
+step = 0.01
+value = 1.0
+
+[node name="BossWorldSize" type="Label" parent="Status/Panel/Box/Settings" unique_id=1288412006]
+layout_mode = 2
+
 [node name="Buttons" type="HBoxContainer" parent="Status/Panel/Box" unique_id=700223934]
 layout_mode = 2
 
@@ -90,8 +121,13 @@ text = "Import zombies"
 
 [node name="BakeButton" type="Button" parent="Status/Panel/Box/Buttons" unique_id=1675650056]
 layout_mode = 2
-tooltip_text = "Photograph every model at the size above and save the sprites the game uses."
-text = "Bake and save"
+tooltip_text = "Photograph every zombie model at the size above and save the sprites the game uses."
+text = "Bake zombies"
+
+[node name="BakeBossesButton" type="Button" parent="Status/Panel/Box/Buttons" unique_id=1288412007]
+layout_mode = 2
+tooltip_text = "Photograph every boss model (zombies/models/bosses/) at the boss size and save their sprites."
+text = "Bake bosses"
 
 [node name="SavedLabel" type="Label" parent="Status/Panel/Box" unique_id=1083560836]
 custom_minimum_size = Vector2(520, 0)
