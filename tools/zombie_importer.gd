@@ -13,7 +13,15 @@ extends RefCounted
 ##   shaders/zombie_tint.gdshaderinc.
 ##   The roster (res://zombies/zombie_roster.tres) is rewritten to list the
 ##   models. Run this whenever you add a model. Existing variant files keep
-##   their weight and material settings.
+##   their weight, material and model scale settings.
+##   Boss models go in res://zombies/models/bosses/: they become variants
+##   under res://zombies/variants/bosses/ and are listed in the boss roster
+##   (res://zombies/boss_roster.tres) the same way. They use the same body
+##   material (their surfaces count when finding tint groups) and must use
+##   the zombie rig's bone names: every model is bound to the one shared
+##   skeleton in zombie.tscn. A model whose own rig is taller gets a
+##   ZombieVariant.fltModelScale so it keeps its size; the report says when
+##   bones are missing or the proportions differ.
 ## build_base_scene(): (re)creates zombies/zombie.tscn with the rig of the
 ##   first model. Only needed if the rig changes; it overwrites edits.
 ## build_baker_scene(): (re)creates zombies/sprite_baker.tscn.
@@ -26,6 +34,9 @@ const TEXTURES_DIR := "res://zombies/textures"
 const MATERIALS_DIR := "res://zombies/materials"
 const VARIANTS_DIR := "res://zombies/variants"
 const ROSTER_PATH := "res://zombies/zombie_roster.tres"
+const BOSS_MODELS_DIR := "res://zombies/models/bosses"
+const BOSS_VARIANTS_DIR := "res://zombies/variants/bosses"
+const BOSS_ROSTER_PATH := "res://zombies/boss_roster.tres"
 const BASE_SCENE_PATH := "res://zombies/zombie.tscn"
 const BAKER_SCENE_PATH := "res://zombies/sprite_baker.tscn"
 const ANIMATIONS_PATH := "res://zombies/animations/zombie_animations.tres"
@@ -55,21 +66,46 @@ static func texture_paths() -> PackedStringArray:
 	return strOutArray
 
 
-static func model_paths() -> PackedStringArray:
+static func model_paths(strDir := MODELS_DIR) -> PackedStringArray:
 	var strOutArray := PackedStringArray()
-	for strFile in DirAccess.get_files_at(MODELS_DIR):
+	if not DirAccess.dir_exists_absolute(strDir):
+		return strOutArray
+	for strFile in DirAccess.get_files_at(strDir):
 		if strFile.get_extension().to_lower() in MODEL_EXTENSIONS:
-			strOutArray.append(MODELS_DIR.path_join(strFile))
+			strOutArray.append(strDir.path_join(strFile))
 	strOutArray.sort()
 	return strOutArray
 
 
 ## Returns a short report of what was imported.
 static func import_models() -> String:
-	DirAccess.make_dir_recursive_absolute(VARIANTS_DIR)
-	var resRoster := ZombieRoster.new()
 	var strReportArray := PackedStringArray()
-	for strPath in model_paths():
+	var resRig := _rig_info_of_base_scene()
+	var resRoster := _import_dir(MODELS_DIR, VARIANTS_DIR, resRig, strReportArray)
+	strReportArray.append("bosses:")
+	var resBossRoster := _import_dir(BOSS_MODELS_DIR, BOSS_VARIANTS_DIR, resRig, strReportArray)
+	var resMeshArray: Array[Mesh] = []
+	for resVariantItem in resRoster.resVariantArray + resBossRoster.resVariantArray:
+		resMeshArray.append(resVariantItem.resMesh)
+	resRoster.resMaterial = _body_material(resMeshArray, strReportArray)
+	resBossRoster.resMaterial = resRoster.resMaterial
+	ResourceSaver.save(resRoster, ROSTER_PATH)
+	ResourceSaver.save(resBossRoster, BOSS_ROSTER_PATH)
+	strReportArray.append("roster: %d models, boss roster: %d models" % [
+			resRoster.resVariantArray.size(), resBossRoster.resVariantArray.size()])
+	return "\n".join(strReportArray)
+
+
+## Every model in strModelsDir becomes a variant in strVariantsDir; returns
+## a roster listing them (not saved yet, and without a material).
+static func _import_dir(strModelsDir: String, strVariantsDir: String, dicRig: Dictionary, strReportArray: PackedStringArray) -> ZombieRoster:
+	var resRoster := ZombieRoster.new()
+	var strPathArray := model_paths(strModelsDir)
+	if strPathArray.is_empty():
+		strReportArray.append("no models in %s" % strModelsDir)
+		return resRoster
+	DirAccess.make_dir_recursive_absolute(strVariantsDir)
+	for strPath in strPathArray:
 		var resPacked := load(strPath) as PackedScene
 		if resPacked == null:
 			strReportArray.append("skipped %s (could not load)" % strPath)
@@ -81,27 +117,103 @@ static func import_models() -> String:
 			if nodMesh.mesh == null:
 				continue
 			var strId := nodMesh.name.to_snake_case() if nodMeshArray.size() > 1 else strPath.get_file().get_basename().to_snake_case()
-			var strVariantPath := VARIANTS_DIR.path_join(strId + ".tres")
+			var strVariantPath := strVariantsDir.path_join(strId + ".tres")
 			var resVariant: ZombieVariant
+			var bolNew := true
 			if ResourceLoader.exists(strVariantPath):
 				resVariant = load(strVariantPath) as ZombieVariant
+				bolNew = resVariant == null
 			if resVariant == null:
 				resVariant = ZombieVariant.new()
 			resVariant.strDisplayName = strId
 			var resMesh := _with_fresh_normals(nodMesh.mesh) if REGENERATE_NORMALS else nodMesh.mesh
-			resVariant.resMesh = _save_copy(resMesh, VARIANTS_DIR.path_join(strId + "_mesh.res"))
-			resVariant.resSkin = _save_copy(nodMesh.skin, VARIANTS_DIR.path_join(strId + "_skin.res")) if nodMesh.skin else null
+			resVariant.resMesh = _save_copy(resMesh, strVariantsDir.path_join(strId + "_mesh.res"))
+			resVariant.resSkin = _save_copy(nodMesh.skin, strVariantsDir.path_join(strId + "_skin.res")) if nodMesh.skin else null
+			var strRigNote := _check_rig(nodMesh, nodRoot, dicRig)
+			var fltRigScale := _rig_scale(nodRoot, dicRig)
+			if bolNew and fltRigScale > 0.0:
+				resVariant.fltModelScale = snappedf(fltRigScale, 0.01)
 			ResourceSaver.save(resVariant, strVariantPath)
 			resRoster.resVariantArray.append(load(strVariantPath))
-			strReportArray.append("%s -> %s" % [strPath.get_file(), strVariantPath])
+			strReportArray.append("%s -> %s (model scale %.2f%s)%s" % [strPath.get_file(), strVariantPath,
+					resVariant.fltModelScale, "" if bolNew or fltRigScale <= 0.0 or absf(fltRigScale - resVariant.fltModelScale) < 0.01
+					else ", kept; its rig measures %.2f" % fltRigScale,
+					"" if strRigNote == "" else "\n    WARNING: " + strRigNote])
 		nodRoot.free()
-	var nodMeshArray: Array[Mesh] = []
-	for resVariantItem in resRoster.resVariantArray:
-		nodMeshArray.append(resVariantItem.resMesh)
-	resRoster.resMaterial = _body_material(nodMeshArray, strReportArray)
-	ResourceSaver.save(resRoster, ROSTER_PATH)
-	strReportArray.append("roster: %d models" % resRoster.resVariantArray.size())
-	return "\n".join(strReportArray)
+	return resRoster
+
+
+## The shared rig the models are bound to (zombie.tscn's GeneralSkeleton):
+## { "bones": { bone name: true }, "head_height": metres from the ground }.
+static func _rig_info_of_base_scene() -> Dictionary:
+	var dicRig := {"bones": {}, "head_height": 0.0, "pelvis_height": 0.0}
+	if not ResourceLoader.exists(BASE_SCENE_PATH):
+		return dicRig
+	var nodZombie := (load(BASE_SCENE_PATH) as PackedScene).instantiate()
+	var nodSkeleton := nodZombie.find_children("*", "Skeleton3D", true, false)
+	if not nodSkeleton.is_empty():
+		var nodRig := nodSkeleton[0] as Skeleton3D
+		for intBone in nodRig.get_bone_count():
+			dicRig.bones[nodRig.get_bone_name(intBone)] = true
+		dicRig.head_height = _bone_height(nodRig, nodZombie, "head")
+		dicRig.pelvis_height = _bone_height(nodRig, nodZombie, "Pelvis")
+	nodZombie.free()
+	return dicRig
+
+
+## Height of a bone above the model's origin, in the model's own units
+## after its node transforms (an FBX in centimetres scaled by 0.01 still
+## measures in metres). 0 if there is no such bone.
+static func _bone_height(nodSkeleton: Skeleton3D, nodRoot: Node, strBone: String) -> float:
+	var intHead := nodSkeleton.find_bone(strBone)
+	if intHead == -1:
+		return 0.0
+	var trnToRoot := Transform3D.IDENTITY
+	var nodNode: Node = nodSkeleton
+	while nodNode and nodNode != nodRoot:
+		if nodNode is Node3D:
+			trnToRoot = (nodNode as Node3D).transform * trnToRoot
+		nodNode = nodNode.get_parent()
+	return (trnToRoot * nodSkeleton.get_bone_global_rest(intHead).origin).y
+
+
+## How much taller the model's own rig is than the shared one (0 if it
+## can't tell).
+static func _rig_scale(nodRoot: Node, dicRig: Dictionary) -> float:
+	var nodSkeletonArray := nodRoot.find_children("*", "Skeleton3D", true, false)
+	if nodSkeletonArray.is_empty() or dicRig.head_height <= 0.0:
+		return 0.0
+	var fltHead := _bone_height(nodSkeletonArray[0] as Skeleton3D, nodRoot, "head")
+	return fltHead / dicRig.head_height if fltHead > 0.0 else 0.0
+
+
+## "" if the mesh can be bound to the shared rig, else what's wrong.
+static func _check_rig(nodMesh: MeshInstance3D, nodRoot: Node, dicRig: Dictionary) -> String:
+	if dicRig.bones.is_empty():
+		return ""
+	if nodMesh.skin == null:
+		return "the mesh has no skin, so it won't animate"
+	var strMissingArray := PackedStringArray()
+	for intBind in nodMesh.skin.get_bind_count():
+		var strBone := String(nodMesh.skin.get_bind_name(intBind))
+		if strBone != "" and not dicRig.bones.has(strBone):
+			strMissingArray.append(strBone)
+	if strMissingArray.is_empty():
+		# Same bones: check the proportions (legs vs whole body). The mesh is
+		# fitted onto the shared skeleton, so a different build gets the
+		# normal zombie's joint positions (scaled by fltModelScale).
+		var nodSkeletonArray := nodRoot.find_children("*", "Skeleton3D", true, false)
+		if nodSkeletonArray.is_empty() or dicRig.pelvis_height <= 0.0 or dicRig.head_height <= 0.0:
+			return ""
+		var nodOwn := nodSkeletonArray[0] as Skeleton3D
+		var fltHeadRatio: float = _bone_height(nodOwn, nodRoot, "head") / dicRig.head_height
+		var fltPelvisRatio: float = _bone_height(nodOwn, nodRoot, "Pelvis") / dicRig.pelvis_height
+		if fltHeadRatio > 0.0 and absf(fltPelvisRatio / fltHeadRatio - 1.0) > 0.08:
+			return ("its proportions differ from the zombie rig (legs %.0f%% of the zombie's, whole body %.0f%%): it is fitted"
+					+ " onto the zombie's skeleton, so check its shape in game") % [fltPelvisRatio * 100.0, fltHeadRatio * 100.0]
+		return ""
+	return "%d of its bones aren't in the zombie rig (%s%s), so those parts won't follow the animations" % [
+			strMissingArray.size(), ", ".join(strMissingArray.slice(0, 6)), ", ..." if strMissingArray.size() > 6 else ""]
 
 
 static func build_animations() -> String:

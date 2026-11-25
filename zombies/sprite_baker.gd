@@ -28,7 +28,10 @@ extends Node
 ##                   become variants in the roster.
 ##   Cell height / In-game scale  the sprite size settings (see below). They
 ##                   start from the saved bake, so they stay as you left them.
-##   Bake and save   photographs every model and saves BAKED_PATH.
+##   Boss cell height / Boss scale  the same for the boss models (resBossRoster).
+##                   Bosses are drawn bigger, so they get bigger cells.
+##   Bake zombies    photographs every normal model and saves BAKED_PATH.
+##   Bake bosses     photographs every boss model and saves BOSS_BAKED_PATH.
 ## Do that whenever you add or change a model or want another sprite size.
 ## The settings are saved in the bake, and the horde sizes its billboards and
 ## far triangles from it. The game never bakes by itself: it uses the saved
@@ -38,7 +41,8 @@ extends Node
 ## edited. While baking it shows the model, view and pass being captured, a
 ## progress bar, and a preview of the latest shot. The same lines go to the
 ## Output panel. For a bake from the command line, set bolBakeOnStart (and
-## bolQuitWhenDone), or pass -- --bake.
+## bolQuitWhenDone), or pass -- --bake (zombies, then bosses if there are
+## any) or -- --bake-bosses (bosses only).
 
 signal baked(result: SpriteBake)
 
@@ -63,6 +67,11 @@ const FAR_POSE_TURN := [-0.35, 0.35]
 const GROUP_ALPHA := 0.55
 const GROUP_ALPHA_STEP := 0.15
 const BAKED_PATH := "res://zombies/baked/zombie_sprites.res"
+const BOSS_BAKED_PATH := "res://zombies/baked/boss_sprites.res"
+const DEFAULT_BOSS_CELL_HEIGHT := 160
+## Height of the shared zombie rig, hair included, for fitting the camera
+## to big models (fltBossCaptureHeight 0).
+const RIG_HEIGHT := 1.9
 const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 
 @export var resRoster: ZombieRoster = preload("res://zombies/zombie_roster.tres")
@@ -77,6 +86,20 @@ const BAKE_SHADER := preload("res://shaders/zombie_bake.gdshader")
 ## same size as the 3D zombie, 1.1 is 10% bigger. Doesn't change the
 ## pictures, only how large the billboards and far triangles are.
 @export_range(0.25, 4.0, 0.01) var fltSpriteScale := 1.0
+
+@export_group("Boss sprites")
+## The boss models (zombies/boss_roster.tres), baked by Bake bosses.
+@export var resBossRoster: ZombieRoster = preload("res://zombies/boss_roster.tres")
+## Pixels per boss sprite cell, top to bottom (width at about 2:3). Bosses
+## are drawn bigger than normal zombies (Horde.fltBossScale), so they need
+## more pixels to stay as sharp: 160 suits bosses about 1.6x the size.
+@export_range(32, 512, 2, "suffix:px") var intBossCellHeight := DEFAULT_BOSS_CELL_HEIGHT
+## Like fltSpriteScale, for the boss sprites (on top of Horde.fltBossScale).
+@export_range(0.25, 4.0, 0.01) var fltBossSpriteScale := 1.0
+## Metres of height the camera frames for the boss shots. 0 fits it to the
+## tallest boss model (its ZombieVariant.fltModelScale), never less than
+## the normal 2 m.
+@export_range(0.0, 8.0, 0.05, "suffix:m") var fltBossCaptureHeight := 0.0
 
 @export_group("Anti-aliasing")
 ## These only affect the bake: the baker draws into its own SubViewport, so
@@ -118,57 +141,66 @@ var _nodCellHeightSpin: SpinBox
 var _nodScaleSpin: SpinBox
 var _nodCellSizeLabel: Label
 var _nodWorldSizeLabel: Label
+var _nodBossCellHeightSpin: SpinBox
+var _nodBossScaleSpin: SpinBox
+var _nodBossCellSizeLabel: Label
+var _nodBossWorldSizeLabel: Label
 var _nodSavedLabel: Label
 var _nodImportButton: Button
 var _nodBakeButton: Button
+var _nodBakeBossesButton: Button
 var _fltLastPrinted := -1.0
 var _bolBusy := false
 
 
 var _intCellW := 64
 var _intCellH := DEFAULT_CELL_HEIGHT
+var _fltCaptureH := CAPTURE_H
 
 
 func _ready() -> void:
-	nodCamera.size = CAPTURE_H
 	nodCamera.keep_aspect = Camera3D.KEEP_HEIGHT
-	nodCamera.position = Vector3(0.0, CAPTURE_H * 0.5, 5.0)
 	var bolStandAlone := get_tree().current_scene == self
 	if bolStandAlone:
 		_load_saved_settings()
-	_apply_cell_size()
+	_apply_cell_size(intCellHeight, CAPTURE_H)
 	_setup_status()
 	if not bolStandAlone:
 		return
 	_setup_controls()
 	if get_window():
 		get_window().title = "Sprite baker"
-	if bolBakeOnStart or "--bake" in OS.get_cmdline_user_args():
-		await bake_and_save()
+	var strArgArray := OS.get_cmdline_user_args()
+	if bolBakeOnStart or "--bake" in strArgArray or "--bake-bosses" in strArgArray:
+		if not "--bake-bosses" in strArgArray:
+			await bake_and_save(false)
+		if resBossRoster and resBossRoster.appearance_count() > 0:
+			await bake_and_save(true)
 		if bolQuitWhenDone or DisplayServer.get_name() == "headless":
 			get_tree().quit()
 	else:
-		_set_status("Ready. Import zombies after adding or changing models, then Bake and save.", 0.0)
+		_set_status("Ready. Import zombies after adding or changing models, then Bake zombies (and Bake bosses).", 0.0)
 
 
-## Bake with the current settings and save to BAKED_PATH. Returns true if
-## it was saved.
-func bake_and_save() -> bool:
+## Bake with the current settings and save to BAKED_PATH (bolBosses: the
+## boss models, to BOSS_BAKED_PATH). Returns true if it was saved.
+func bake_and_save(bolBosses := false) -> bool:
 	_set_busy(true)
-	var resResult: SpriteBake = await bake()
+	var resResult: SpriteBake = await bake(bolBosses)
 	var bolSaved := false
+	var strPath := BOSS_BAKED_PATH if bolBosses else BAKED_PATH
 	if resResult:
-		_set_status("Saving to %s ..." % BAKED_PATH, 1.0)
+		_set_status("Saving to %s ..." % strPath, 1.0)
 		await RenderingServer.frame_post_draw
-		DirAccess.make_dir_recursive_absolute(BAKED_PATH.get_base_dir())
-		var intError := ResourceSaver.save(resResult, BAKED_PATH)
+		DirAccess.make_dir_recursive_absolute(strPath.get_base_dir())
+		var intError := ResourceSaver.save(resResult, strPath)
 		if intError == OK:
 			bolSaved = true
-			_set_status("Done. Baked %d zombie model(s) at %d x %d px and saved them to %s (%.0f KB)." % [
-				resResult.resLayerArray.size(), resResult.intCellWidth, resResult.intCellHeight,
-				BAKED_PATH, resResult.size_bytes() / 1024.0], 1.0)
+			_set_status("Done. Baked %d %s model(s) at %d x %d px (%.2f m tall shots) and saved them to %s (%.0f KB)." % [
+				resResult.resLayerArray.size(), "boss" if bolBosses else "zombie", resResult.intCellWidth,
+				resResult.intCellHeight, resResult.fltCaptureHeight, strPath, resResult.size_bytes() / 1024.0], 1.0)
 		else:
-			_set_status("FAILED to save %s: %s" % [BAKED_PATH, error_string(intError)], 1.0)
+			_set_status("FAILED to save %s: %s" % [strPath, error_string(intError)], 1.0)
 	if get_window() and get_tree().current_scene == self:
 		get_window().title = "Sprite baker"
 	_update_saved_label()
@@ -214,28 +246,33 @@ static func stale_reason(resBake: SpriteBake, resRosterIn: ZombieRoster) -> Stri
 	return ""
 
 
-## Photograph every model. Returns null when nothing can be rendered
-## (headless runs) or the roster is empty.
-func bake() -> SpriteBake:
+## Photograph every model (bolBosses: every boss model, with the boss
+## settings). Returns null when nothing can be rendered (headless runs) or
+## the roster is empty.
+func bake(bolBosses := false) -> SpriteBake:
 	if DisplayServer.get_name() == "headless":
 		_set_status("Can't bake sprites in a headless run: nothing is rendered.", 0.0)
 		baked.emit(null)
 		return null
-	if resRoster == null or resRoster.resVariantArray.is_empty():
-		_set_status("Nothing to bake: the roster has no zombie models. Press Import zombies first.", 0.0)
+	var resModels := resBossRoster if bolBosses else resRoster
+	if resModels == null or resModels.resVariantArray.is_empty():
+		_set_status(("Nothing to bake: there are no boss models. Put them in zombies/models/bosses/ and press Import zombies first."
+				if bolBosses else "Nothing to bake: the roster has no zombie models. Press Import zombies first."), 0.0)
 		baked.emit(null)
 		return null
 
-	_apply_cell_size()
+	var fltCapture := boss_capture_height() if bolBosses else CAPTURE_H
+	_apply_cell_size(intBossCellHeight if bolBosses else intCellHeight, fltCapture)
 	await RenderingServer.frame_post_draw
 	_resBakeMaterial = ShaderMaterial.new()
 	_resBakeMaterial.shader = BAKE_SHADER
 	var resResult := SpriteBake.new()
 	resResult.intCellWidth = _intCellW
 	resResult.intCellHeight = _intCellH
-	resResult.fltSpriteHeight = CAPTURE_H * fltSpriteScale
+	resResult.fltCaptureHeight = fltCapture
+	resResult.fltSpriteHeight = fltCapture * (fltBossSpriteScale if bolBosses else fltSpriteScale)
 	resResult.fltSpriteWidth = resResult.fltSpriteHeight * _intCellW / _intCellH
-	var intModelCount := resRoster.appearance_count()
+	var intModelCount := resModels.appearance_count()
 	_set_status("Starting sprite bake: %d model(s) ..." % intModelCount, 0.0)
 	await RenderingServer.frame_post_draw
 	if not await _calibrate():
@@ -245,10 +282,10 @@ func bake() -> SpriteBake:
 	# Captures are most of the work; compression gets the last part of the bar.
 	var fltCaptureShare := 0.9 if bolCompress else 1.0
 	for intModel in intModelCount:
-		var strModelName := _model_name(intModel)
-		nodZombie.set_appearance(resRoster, intModel)
+		var strModelName := _model_name(resModels, intModel)
+		nodZombie.set_appearance(resModels, intModel)
 		nodZombie.set_body_scale(1.0)
-		_copy_material_params(resRoster.material_of(intModel))
+		_copy_material_params(resModels.material_of(intModel))
 		nodZombie.nodBody.material_override = _resBakeMaterial
 		var resAlbedo := Image.create(_intCellW * COLS, _intCellH * ROWS, false, Image.FORMAT_RGBA8)
 		var resNormal := Image.create(_intCellW * COLS, _intCellH * ROWS, false, Image.FORMAT_RGBA8)
@@ -309,6 +346,19 @@ func bake() -> SpriteBake:
 	return resResult
 
 
+## Metres of height the boss shots frame: fltBossCaptureHeight, or (0) fit
+## to the tallest boss model, rounded up to 10 cm, at least CAPTURE_H.
+func boss_capture_height() -> float:
+	if fltBossCaptureHeight > 0.0:
+		return fltBossCaptureHeight
+	var fltTallest := 1.0
+	if resBossRoster:
+		for resVariant in resBossRoster.resVariantArray:
+			if resVariant:
+				fltTallest = maxf(fltTallest, resVariant.fltModelScale)
+	return maxf(CAPTURE_H, ceilf(fltTallest * RIG_HEIGHT * 1.05 * 10.0) / 10.0)
+
+
 ## The normal pass wrote the tint group into blue (group / 3). Move it into
 ## the colour sheet's alpha and clear blue so the normals compress cleanly.
 func _move_groups_to_alpha(resAlbedo: Image, resNormal: Image) -> void:
@@ -344,9 +394,9 @@ func _copy_material_params(resMaterial: Material) -> void:
 func _calibrate() -> bool:
 	var nodCard := MeshInstance3D.new()
 	var resQuad := QuadMesh.new()
-	resQuad.size = Vector2(CAPTURE_H * 2.0, CAPTURE_H * 2.0)
+	resQuad.size = Vector2(_fltCaptureH * 2.0, _fltCaptureH * 2.0)
 	nodCard.mesh = resQuad
-	nodCard.position = Vector3(0.0, CAPTURE_H * 0.5, 0.0)
+	nodCard.position = Vector3(0.0, _fltCaptureH * 0.5, 0.0)
 	nodCard.material_override = _resBakeMaterial
 	nodViewport.add_child(nodCard)
 	nodZombie.visible = false
@@ -428,8 +478,8 @@ func _downsample(resImage: Image, intFactor: int, bolNormalPass: bool) -> Image:
 	return Image.create_from_data(intOutW, intOutH, false, Image.FORMAT_RGBA8, bytOutArray)
 
 
-func _model_name(intModel: int) -> String:
-	var resVariant := resRoster.variant_of(intModel)
+func _model_name(resModels: ZombieRoster, intModel: int) -> String:
+	var resVariant := resModels.variant_of(intModel)
 	if resVariant and resVariant.strDisplayName != "":
 		return resVariant.strDisplayName
 	return "model %d" % (intModel + 1)
@@ -454,20 +504,35 @@ func _set_status(strText: String, fltProgress: float) -> void:
 ## Start the settings from the saved bake, so the screen shows what the game
 ## uses. Without a saved bake the Inspector values stay.
 func _load_saved_settings() -> void:
-	if not ResourceLoader.exists(BAKED_PATH):
-		return
-	var resSaved := load(BAKED_PATH) as SpriteBake
+	var resSaved := _saved_bake(BAKED_PATH)
 	# Keep the size even from a bake that can't be used, so a broken bake
 	# can be redone at the size it was meant to be.
-	if resSaved == null or resSaved.intCellHeight <= 0:
-		return
-	intCellHeight = cell_height(resSaved.intCellHeight)
-	fltSpriteScale = resSaved.fltSpriteHeight / CAPTURE_H
+	if resSaved and resSaved.intCellHeight > 0:
+		intCellHeight = cell_height(resSaved.intCellHeight)
+		fltSpriteScale = resSaved.fltSpriteHeight / CAPTURE_H
+	var resBossSaved := _saved_bake(BOSS_BAKED_PATH)
+	if resBossSaved and resBossSaved.intCellHeight > 0:
+		intBossCellHeight = cell_height(resBossSaved.intCellHeight)
+		fltBossSpriteScale = resBossSaved.fltSpriteHeight / maxf(resBossSaved.fltCaptureHeight, 0.01)
 
 
-func _apply_cell_size() -> void:
-	_intCellH = cell_height(intCellHeight)
-	_intCellW = cell_width(intCellHeight)
+static func _saved_bake(strPath: String, bolFresh := false) -> SpriteBake:
+	if not ResourceLoader.exists(strPath):
+		return null
+	if bolFresh:
+		return ResourceLoader.load(strPath, "", ResourceLoader.CACHE_MODE_REPLACE) as SpriteBake
+	return load(strPath) as SpriteBake
+
+
+## Size the bake viewport for cells intHeight pixels tall and frame
+## fltCapture metres of height.
+func _apply_cell_size(intHeight: int, fltCapture: float) -> void:
+	_intCellH = cell_height(intHeight)
+	_intCellW = cell_width(intHeight)
+	_fltCaptureH = fltCapture
+	nodCamera.size = fltCapture
+	nodCamera.position = Vector3(0.0, fltCapture * 0.5, maxf(5.0, fltCapture * 2.5))
+	nodCamera.far = maxf(20.0, fltCapture * 6.0)
 	nodViewport.size = Vector2i(_intCellW, _intCellH) * intSupersample
 	nodViewport.msaa_3d = enmMsaa
 	nodViewport.screen_space_aa = enmScreenSpaceAa
@@ -485,19 +550,28 @@ func _setup_controls() -> void:
 	_nodScaleSpin = nodBox.get_node_or_null("Settings/Scale") as SpinBox
 	_nodCellSizeLabel = nodBox.get_node_or_null("Settings/CellSize") as Label
 	_nodWorldSizeLabel = nodBox.get_node_or_null("Settings/WorldSize") as Label
+	if nodBox.get_node_or_null("Settings/BossCellHeight") == null:
+		build_boss_controls(nodBox, null)
+	_nodBossCellHeightSpin = nodBox.get_node_or_null("Settings/BossCellHeight") as SpinBox
+	_nodBossScaleSpin = nodBox.get_node_or_null("Settings/BossScale") as SpinBox
+	_nodBossCellSizeLabel = nodBox.get_node_or_null("Settings/BossCellSize") as Label
+	_nodBossWorldSizeLabel = nodBox.get_node_or_null("Settings/BossWorldSize") as Label
 	_nodSavedLabel = nodBox.get_node_or_null("SavedLabel") as Label
 	_nodImportButton = nodBox.get_node_or_null("Buttons/ImportButton") as Button
 	_nodBakeButton = nodBox.get_node_or_null("Buttons/BakeButton") as Button
-	if _nodCellHeightSpin:
-		_nodCellHeightSpin.set_value_no_signal(intCellHeight)
-		_nodCellHeightSpin.value_changed.connect(_on_settings_changed)
-	if _nodScaleSpin:
-		_nodScaleSpin.set_value_no_signal(fltSpriteScale)
-		_nodScaleSpin.value_changed.connect(_on_settings_changed)
+	_nodBakeBossesButton = nodBox.get_node_or_null("Buttons/BakeBossesButton") as Button
+	for objPair: Array in [[_nodCellHeightSpin, intCellHeight], [_nodScaleSpin, fltSpriteScale],
+			[_nodBossCellHeightSpin, intBossCellHeight], [_nodBossScaleSpin, fltBossSpriteScale]]:
+		var nodSpin := objPair[0] as SpinBox
+		if nodSpin:
+			nodSpin.set_value_no_signal(objPair[1])
+			nodSpin.value_changed.connect(_on_settings_changed)
 	if _nodImportButton:
 		_nodImportButton.pressed.connect(_on_import_pressed)
 	if _nodBakeButton:
 		_nodBakeButton.pressed.connect(_on_bake_pressed)
+	if _nodBakeBossesButton:
+		_nodBakeBossesButton.pressed.connect(_on_bake_bosses_pressed)
 	_on_settings_changed(0.0)
 	_update_saved_label()
 
@@ -514,6 +588,20 @@ func _on_settings_changed(_fltValue: float) -> void:
 	if _nodWorldSizeLabel:
 		var fltHeight := CAPTURE_H * fltSpriteScale
 		_nodWorldSizeLabel.text = "%.2f x %.2f m in game" % [fltHeight * intWidth / intHeight, fltHeight]
+	if _nodBossCellHeightSpin:
+		intBossCellHeight = cell_height(roundi(_nodBossCellHeightSpin.value))
+	if _nodBossScaleSpin:
+		fltBossSpriteScale = _nodBossScaleSpin.value
+	var intBossWidth := cell_width(intBossCellHeight)
+	var intBossHeight := cell_height(intBossCellHeight)
+	if _nodBossCellSizeLabel:
+		_nodBossCellSizeLabel.text = "%d x %d px per cell (sheet %d x %d)" % [intBossWidth, intBossHeight,
+				intBossWidth * COLS, intBossHeight * ROWS]
+	if _nodBossWorldSizeLabel:
+		var fltBossCapture := boss_capture_height()
+		var fltBossHeight := fltBossCapture * fltBossSpriteScale
+		_nodBossWorldSizeLabel.text = "%.2f m shots, %.2f x %.2f m in game before the horde's boss scale" % [
+				fltBossCapture, fltBossHeight * intBossWidth / intBossHeight, fltBossHeight]
 
 
 func _on_import_pressed() -> void:
@@ -525,8 +613,12 @@ func _on_import_pressed() -> void:
 	var strReport := ZombieImporter.import_models()
 	print(strReport)
 	resRoster = ResourceLoader.load(ZombieImporter.ROSTER_PATH, "", ResourceLoader.CACHE_MODE_REPLACE_DEEP) as ZombieRoster
+	resBossRoster = ResourceLoader.load(ZombieImporter.BOSS_ROSTER_PATH, "", ResourceLoader.CACHE_MODE_REPLACE_DEEP) as ZombieRoster
 	var intCount := resRoster.appearance_count() if resRoster else 0
-	_set_status("Imported %d zombie model(s). Press Bake and save to update the sprites.\n%s" % [intCount, strReport], 1.0)
+	var intBossCount := resBossRoster.appearance_count() if resBossRoster else 0
+	_set_status("Imported %d zombie model(s) and %d boss model(s). Press Bake zombies and Bake bosses to update the sprites.\n%s" % [
+			intCount, intBossCount, strReport], 1.0)
+	_on_settings_changed(0.0)
 	_update_saved_label()
 	_set_busy(false)
 
@@ -534,15 +626,21 @@ func _on_import_pressed() -> void:
 func _on_bake_pressed() -> void:
 	if _bolBusy:
 		return
-	await bake_and_save()
+	await bake_and_save(false)
+
+
+func _on_bake_bosses_pressed() -> void:
+	if _bolBusy:
+		return
+	await bake_and_save(true)
 
 
 func _set_busy(bolBusy: bool) -> void:
 	_bolBusy = bolBusy
-	for nodControl: Control in [_nodImportButton, _nodBakeButton]:
+	for nodControl: Button in [_nodImportButton, _nodBakeButton, _nodBakeBossesButton]:
 		if nodControl:
 			nodControl.disabled = bolBusy
-	for nodSpin: SpinBox in [_nodCellHeightSpin, _nodScaleSpin]:
+	for nodSpin: SpinBox in [_nodCellHeightSpin, _nodScaleSpin, _nodBossCellHeightSpin, _nodBossScaleSpin]:
 		if nodSpin:
 			nodSpin.editable = not bolBusy
 
@@ -550,19 +648,23 @@ func _set_busy(bolBusy: bool) -> void:
 func _update_saved_label() -> void:
 	if _nodSavedLabel == null:
 		return
-	var resSaved: SpriteBake = null
-	if ResourceLoader.exists(BAKED_PATH):
-		resSaved = ResourceLoader.load(BAKED_PATH, "", ResourceLoader.CACHE_MODE_REPLACE) as SpriteBake
+	var strBossLine := "Saved boss bake: not needed yet (no boss models; bosses use the zombie sprites)."
+	if resBossRoster and resBossRoster.appearance_count() > 0:
+		strBossLine = _saved_line("Saved boss bake", _saved_bake(BOSS_BAKED_PATH, true), resBossRoster)
+	_nodSavedLabel.text = _saved_line("Saved bake", _saved_bake(BAKED_PATH, true), resRoster) + "\n" + strBossLine
+
+
+static func _saved_line(strTitle: String, resSaved: SpriteBake, resModels: ZombieRoster) -> String:
 	var strReason := unusable_reason(resSaved)
 	if strReason != "":
-		_nodSavedLabel.text = "Saved bake: none usable (%s)." % strReason
-		return
-	var strText := "Saved bake: %d model(s), %d x %d px, scale %.2f." % [resSaved.resLayerArray.size(),
-			resSaved.intCellWidth, resSaved.intCellHeight, resSaved.fltSpriteHeight / CAPTURE_H]
-	var strStale := stale_reason(resSaved, resRoster)
+		return "%s: none usable (%s)." % [strTitle, strReason]
+	var strText := "%s: %d model(s), %d x %d px, %.2f m shots, scale %.2f." % [strTitle, resSaved.resLayerArray.size(),
+			resSaved.intCellWidth, resSaved.intCellHeight, resSaved.fltCaptureHeight,
+			resSaved.fltSpriteHeight / maxf(resSaved.fltCaptureHeight, 0.01)]
+	var strStale := stale_reason(resSaved, resModels)
 	if strStale != "":
 		strText += " Out of date: %s." % strStale
-	_nodSavedLabel.text = strText
+	return strText
 
 
 ## Find the Status overlay in the scene; build a default one only if the
@@ -616,7 +718,7 @@ static func build_status_ui(nodBaker: Node, bolOwned: bool) -> void:
 
 ## Adds the baker screen's controls to the top of nodBox (the Status box):
 ## Title, Settings (cell height and scale, with the sizes they give),
-## Buttons (Import zombies, Bake and save) and SavedLabel. With nodOwner set
+## Buttons (Import zombies, Bake zombies, Bake bosses) and SavedLabel. With nodOwner set
 ## they are owned by it, so they save into its scene.
 static func build_controls(nodBox: Node, nodOwner: Node) -> void:
 	var nodTitle := Label.new()
@@ -661,8 +763,8 @@ static func build_controls(nodBox: Node, nodOwner: Node) -> void:
 	nodImport.tooltip_text = "Turn the models in zombies/models/ into roster variants (tools/import_zombies.gd)."
 	var nodBake := Button.new()
 	nodBake.name = "BakeButton"
-	nodBake.text = "Bake and save"
-	nodBake.tooltip_text = "Photograph every model at the size above and save the sprites the game uses."
+	nodBake.text = "Bake zombies"
+	nodBake.tooltip_text = "Photograph every zombie model at the size above and save the sprites the game uses."
 	nodButtons.add_child(nodImport)
 	nodButtons.add_child(nodBake)
 	var nodSaved := Label.new()
@@ -679,4 +781,51 @@ static func build_controls(nodBox: Node, nodOwner: Node) -> void:
 		nodOwnedArray.append_array(nodSettings.get_children())
 		nodOwnedArray.append_array(nodButtons.get_children())
 		for nodOwned in nodOwnedArray:
+			nodOwned.owner = nodOwner
+	build_boss_controls(nodBox, nodOwner)
+
+
+## Adds the boss rows (Boss cell height, Boss scale) to Settings and the
+## Bake bosses button to Buttons, for a baker screen made before bosses.
+static func build_boss_controls(nodBox: Node, nodOwner: Node) -> void:
+	var nodSettings := nodBox.get_node_or_null("Settings")
+	var nodButtons := nodBox.get_node_or_null("Buttons")
+	if nodSettings == null or nodButtons == null:
+		return
+	var nodCellHeightLabel := Label.new()
+	nodCellHeightLabel.name = "BossCellHeightLabel"
+	nodCellHeightLabel.text = "Boss cell height"
+	var nodCellHeight := SpinBox.new()
+	nodCellHeight.name = "BossCellHeight"
+	nodCellHeight.min_value = 32
+	nodCellHeight.max_value = 512
+	nodCellHeight.step = 2
+	nodCellHeight.value = DEFAULT_BOSS_CELL_HEIGHT
+	nodCellHeight.suffix = "px"
+	nodCellHeight.tooltip_text = "Pixels per boss sprite cell, top to bottom. Bosses are drawn bigger, so they need more."
+	var nodCellSize := Label.new()
+	nodCellSize.name = "BossCellSize"
+	var nodScaleLabel := Label.new()
+	nodScaleLabel.name = "BossScaleLabel"
+	nodScaleLabel.text = "Boss in-game scale"
+	var nodScale := SpinBox.new()
+	nodScale.name = "BossScale"
+	nodScale.min_value = 0.25
+	nodScale.max_value = 4.0
+	nodScale.step = 0.01
+	nodScale.value = 1.0
+	nodScale.tooltip_text = "How big the boss sprites are drawn, before the horde's boss scale. 1 matches the 3D boss."
+	var nodWorldSize := Label.new()
+	nodWorldSize.name = "BossWorldSize"
+	var nodAddArray: Array[Node] = [nodCellHeightLabel, nodCellHeight, nodCellSize, nodScaleLabel, nodScale, nodWorldSize]
+	for nodChild in nodAddArray:
+		nodSettings.add_child(nodChild)
+	var nodBakeBosses := Button.new()
+	nodBakeBosses.name = "BakeBossesButton"
+	nodBakeBosses.text = "Bake bosses"
+	nodBakeBosses.tooltip_text = "Photograph every boss model (zombies/models/bosses/) at the boss size and save their sprites."
+	nodButtons.add_child(nodBakeBosses)
+	nodAddArray.append(nodBakeBosses)
+	if nodOwner:
+		for nodOwned in nodAddArray:
 			nodOwned.owner = nodOwner
